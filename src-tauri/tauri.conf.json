@@ -37,7 +37,7 @@
       {
         "ext": ["glb", "gltf", "stl", "fbx", "obj", "ply", "3mf"],
         "name": "三维模型文件",
-        "description": "三维模型（glTF / FBX / OBJ / STL / PLY / 3MF）",
+        "description": "三维模型",
         "role": "Viewer"
       }
     ],
