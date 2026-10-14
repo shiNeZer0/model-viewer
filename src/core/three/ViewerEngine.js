@@ -85,6 +85,13 @@ export class ViewerEngine {
     this.lowPerformance = Boolean(options.lowPerformance)
     this.onFps = options.onFps
     this.onContextLost = options.onContextLost
+    /*
+     * 动画状态回写回调（UI 用它驱动时间轴）。
+     * 消费处写的是 `this.onAnimationTick?.()` —— 可选链让"忘了在这里接上"**静默无感**：
+     * 播放期间不再有任何一帧回写，表现就是"动画在放、时间轴不动"。
+     * 任何一个 onXxx 回调新增后都必须在这里登记。
+     */
+    this.onAnimationTick = options.onAnimationTick
 
     this.currentRoot = null
     this.shadeController = null
