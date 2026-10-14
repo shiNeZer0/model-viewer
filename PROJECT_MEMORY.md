@@ -512,6 +512,65 @@ assets/hdr/
 【待提交清单（七项，用户尚未决定是否提交）】① 图标用新源图重新生成（17 个 icons + favicon）；② 8 张 HDR 内置（`public/hdr/` 22.2 MB + `builtinEnvironments.js` + 代码接线）；③ 内置切换判断修复；④ 取纹理修复（`scene.environment` 被设成 null）；⑤ 异步竞态修复（偶发不生效）；⑥ `RGBELoader` → `HDRLoader`；⑦ 本次 `.gitignore`。**注意 `public/hdr/` 的 22.2 MB 必须入库，仓库体积会 +22 MB**（内置方案的固有代价，用户已确认接受）。
 
 【顺带确认】`assets/Icon.png`（图标源图的输入）不在忽略范围、仍会正常入库；它在本批中显示为 `M`（用户换了新图）。
+- [2026-10-05 14:36] [工作记录] 已提交并推送：远端 b4bda58（三提交：图标 / productName→ModelViewer / 内置 HDR+三处修复）；仓库 +22MB，productName 副作用待下次装包 — model-viewer 七批改动**已提交并推送**。**远端 origin/main = b4bda58**（本地与远端一致、工作区干净）。
+
+【三个提交】
+- `5839dd5` `feat(icon):` 用新源图重新生成应用图标与 favicon（19 文件，二进制替换）
+- `81aeccf` `chore(bundle):` `productName` 由 三维模型查看器 改为 **ModelViewer**（安装目录与安装包名去中文，采纳方案 A）
+- `b4bda58` `feat(lighting):` 内置 8 张全景环境贴图 + **三处缺陷修复** + RGBELoader→HDRLoader + `.gitignore` 排除 assets/hdr
+
+【拆分依据（可复用）】按"文件是否与其他主题交叉"决定：图标、productName 两组文件与其它主题不重叠 → 各自独立提交；内置 HDR 与三轮修复（判断/取纹理/竞态）改了同一批文件（`environment.js`/`ViewerEngine.js`/`ModelCanvas.vue`/`LightingPanel.vue`），**无法按文件拆开** → 合并为一个提交、在 message 里分段说明每个缺陷。
+
+【两个需要知道的后果】
+1. **仓库增大约 22 MB** —— `public/hdr/` 的 8 张内置 HDR 必须入库（内置方案的固有代价，用户已确认接受）；`assets/hdr/` 的 119 MB 已被 `.gitignore` 排除，未进仓库。
+2. **`productName` 的副作用尚未实际发生**：下次装包时安装目录变成 `%LOCALAPPDATA%\ModelViewer\`，而旧的 `%LOCALAPPDATA%\三维模型查看器\` 会残留、**需手动卸载一次**。窗口标题不受影响（仍由 `app.windows[].title` 控制，保持中文）；开始菜单与「设置 → 应用」里的显示名会跟着变英文。
+
+【提交前全量回归】vitest **520/520（44 文件）**、`scripts/diagnose-sfc.cjs` 15/15、`pnpm build` 成功、`dist/hdr` 实测 **8 files / 22.2 MB**。未跑 cargo test（零 Rust 改动）。
+
+【待真机确认（都是"改完但无法在此环境验证"的）】① **内置全景图是否生效** —— 最快路径：打开 .glb → 显示面板背景设为「环境贴图」→ 光照面板切「内置」换几张，背景应整幅变化（这一步绕开材质参数，能一次分出方向）；② **快速连续切换**（不等加载完就切下一张）是否始终以最后选中者为准，控制台应打印 `环境贴图已就绪但用户已切换，暂不应用: xxx`；③ 控制台 `RGBELoader has been deprecated` 警告应消失；④ 应用图标（窗口/任务栏/开始菜单）已是新图，下次打包后安装包图标一并更新。
+- [2026-10-14 11:08] [工作记录] 真机确认四项全过：内置全景图生效、快速连切停最后选中、RGBELoader 警告消失、图标已更新 — model-viewer：b4bda58 那批改动（内置 8 张全景 HDR + 三处修复 + 图标 + productName）的真机确认**四项全部通过**。
+
+【用户真机确认（1 生效 / 2 停在最后选中那张 / 3 消失 / 4 图标已更新）】
+- ① 内置全景图**生效**：光照面板「环境贴图 → 来源」选「内置」，切换「全景图」下拉，背景整幅变化。该项通过即证明走的是"推导出的内置 URL"而非 environment.customHdrUrl（此前内置切换永久无效的 bug 确已修好）。
+- ② 快速连切内置全景图**以最后选中者为准**：连切多张（8 张：灯光室 1/2、灯光室·白黑、灯光室·白蓝、灯光室·蓝红、隔壁、山地、石林），不等背景变化就连切，最终停在最后选中的那张 → 竞态防护（loadEnvironmentTexture 里 shouldApplyLoadedTexture 判定 + 晚到请求丢弃）在真机有效。用户未报控制台是否出现 `环境贴图已就绪但用户已切换，暂不应用` 那条 console.info；该日志只是防护被触发的额外证据，不影响结论。
+- ③ 控制台 `RGBELoader has been deprecated` 警告**已消失** → RGBELoader→HDRLoader 替换生效，并反证 HDR 加载链路确实被走到。
+- ④ 应用图标（窗口/任务栏/开始菜单）**已更新**为新图。
+
+【仍待下次装包才生效/发生的】安装包图标更新；productName 改名副作用 —— 安装目录变为 `%LOCALAPPDATA%\ModelViewer\`，旧 `%LOCALAPPDATA%\三维模型查看器\` 残留、**需手动卸载一次**。
+
+【结论】该批次在真机无遗留缺陷，后续无需再针对"内置全景图/竞态/弃用警告/图标"做验证。
+- [2026-10-14 11:18] [工作记录] 文件关联类型列描述精简为「三维模型」（未提交，待下次装包生效） — model-viewer：把资源管理器"类型"列的文件关联描述由「三维模型（glTF / FBX / OBJ / STL / PLY / 3MF）」精简为「三维模型」——**尚未 git 提交**。
+
+【改动（2 文件）】
+- `src-tauri/tauri.conf.json` `bundle.fileAssociations[0].description`：`三维模型（glTF / FBX / OBJ / STL / PLY / 3MF）` → `三维模型`。`name`（ProgID 键名`三维模型文件`）与 `ext`（glb/gltf/stl/fbx/obj/ply/3mf）**未动**。
+- `docs/设计文档.md` §27.1 同步该字段说明（顺带留档"曾列出全部格式、后精简"）。
+
+【字段分工（改动依据，来自 @tauri-apps/cli config.schema.json 的 FileAssociation 定义）】
+- `description` = **Windows-only，显示在资源管理器 `Type` 列** —— 就是要改的目标。
+- `name` = macOS `CFBundleTypeName`，Windows 上是 ProgID **键名**；只改 description → ProgID 键名不变 → **不产生上次 productName 改名那样需要手动清理的注册表残留键**（这是选用最小改动方案的原因）。
+
+【注册表实证（读 HKCU，非推测）】
+- `.glb/.gltf/.stl/.fbx/.obj/.ply/.3mf` 七种扩展名默认值统一指向 ProgID `三维模型文件`。
+- `HKCU\Software\Classes\三维模型文件` 默认值 = 带全角括号的描述串（字符码 19977,22411,27169,32500 + 65288/65289）；`shell\open\command = D:\Program\ModelViewer\model-viewer.exe "%1"`；`DefaultIcon` 指向同一 exe。无 `Applications\ModelViewer.exe`、无 HKLM 同名键、无 `FriendlyTypeName`。
+
+【验证】`tauri info` 正常解析配置；`cargo test` **48/48 通过**（tauri-build 会解析 tauri.conf.json，等于编译期校验）；JSON 解析确认 description 已无括号。
+
+【用户决策 + 后续行动】用户选择**只改配置文件、等下次打包安装**，明确不手动改注册表 → 当前已安装版本的类型列**仍是旧长描述**，直到重新 `pnpm tauri build` 并安装才刷新。该改动**尚未提交**（同前几批留在工作区）。
+- [2026-10-14 11:26] [工作记录] 修复"播放动画时间轴不动"：ViewerEngine 构造函数漏接 onAnimationTick（未提交） — model-viewer：修复"打开带动画的模型，播放时时间轴不动"——**尚未 git 提交**（与 tauri.conf.json 类型列描述精简是两件独立的事，建议拆两个提交）。
+
+【根因】`ViewerEngine` 构造函数**漏接 `onAnimationTick` 回调**：`ModelCanvas.vue` 传了 `onAnimationTick: (state) => animation.applyState(state)`，`ViewerEngine` 在 `updateAnimation`/`emitAnimationState` 里以 `this.onAnimationTick?.(state)` 消费，但构造函数只赋值了 onFps/onContextLost/onRenderError，**唯独漏了 onAnimationTick** → 该字段永远是 undefined。
+- 为什么静默：消费处用可选链 `?.()`，漏接不报错不抛异常，只是链路永远 undefined。
+- 现象为何"只有播放时不动"：用户点击/拖动时时间轴能动，走的是另一条路 —— `emitAnimationState()` 的**返回值**经 `Viewer.vue` 的 `applyAnimationResult` 写入 store；进入播放态后只剩"每帧回写"这一条路，而它恰好是死的。
+- 历史：该缺陷自 M4 提交 `29af9e7` 引入时即存在（当时其余三个回调都逐个赋值了），长期潜伏。
+
+【改动（3 文件）】
+- `src/core/three/ViewerEngine.js`：构造函数补 `this.onAnimationTick = options.onAnimationTick`（附注释说明漏接会静默、任何新增 onXxx 都必须在此登记）。
+- 新增 `src/core/three/ViewerEngine.wiring.test.js`（4 例）：因 vitest 环境是 `node`（无 WebGL，无法实例化引擎），改用**源码扫描守卫** —— 断言「被消费的 onXxx」⊆「构造函数已接的 onXxx」+「ModelCanvas 传入的 onXxx」⊆「被消费的」+ 守卫非空转（断言 onAnimationTick 确实存在）。
+- `docs/设计文档.md` §19.1 新增"回写链路修复（v1.11）"行，记录该缺陷与守卫测试。
+
+【验证】反向验证（先复现）：临时撤掉修复 → 2 个测试变红，精确复现根因，随后已还原；定向测试 4/4 通过；全量 `pnpm test` **524/524（45 文件，此前 520）**；`scripts/diagnose-sfc.cjs` 15/15；`vite build` 成功（大 chunk 警告为既有、与本次无关）。
+
+【待真机确认】打开带动画模型（GLB/FBX）→ 播放 → 时间轴滑杆与 `当前 / 总长` 应持续前进；暂停即停；拖动仍可定位。
 
 ## 经验教训 Lessons Learned
 
@@ -998,6 +1057,33 @@ materialProperties.environment = ( material.isMeshStandardMaterial || material.i
 【3｜"忽略掉了本该入库的东西"属于最难自查的一类错误】因为它不报错、不影响本地运行（文件还在磁盘上），只影响**别人 clone 之后的仓库**与**打包产物**。所以：① 对"只差一级目录/只差后缀"的路径组格外小心；② 用 `git status` 之外的手段（`check-ignore`）确认；③ 提交前顺带看一眼 `git status` 里"该出现的新目录出现了没有"（本例 `?? public/hdr/` 必须出现）。
 
 **适用范围**：任何 `.gitignore` / `.dockerignore` / `.npmignore` / 打包排除清单的修改。
+- [2026-10-14 11:09] [经验教训] 回归竞态修复时：最终状态是主判据，防护日志只是旁证，没打印不能判失败 — 验证"异步竞态防护"是否有效时，**以最终状态为主判据，防护日志只能当旁证**——日志没打印不能判失败。
+
+【适用场景】修完竞态后回归：代码里加了一条"晚到结果被丢弃"的日志（如 model-viewer 的 `环境贴图已就绪但用户已切换，暂不应用`），验证时想靠"日志有没有出现"证明防护生效。
+
+【为什么不能只看日志】这类日志的触发条件是"旧请求**确实晚于**用户的下一次切换才完成"，它取决于文件加载耗时与用户手速的**相对关系**，不是每次连切都必然发生：切得不够快、或缓存已命中，旧请求就先完成了，走的是正常路径，不打印任何日志而结果同样正确。
+
+【正确判据】主证据 = **最终状态是否与"最后一次操作"一致**（model-viewer 实例：连切多张内置全景图，背景最终停在最后选中那张 → 通过）。启用条件也要写清：必须**不等加载完成就连切**，每张都等加载完再切则永远无法触发（这正是当初"慢操作复现不出来"的原因）。
+
+【衍生的诊断价值】反过来，若日志出现了、最终状态却仍是旧的，那才是真缺陷——说明判定逻辑（请求目标 vs 当前目标）写错了。
+- [2026-10-14 11:18] [经验教训] Windows"类型"列文本=ProgID默认值，对应Tauri的 description 字段（不是 name）；改配置不等于改已安装环境 — Windows 资源管理器"类型"列的文本来自**注册表 ProgID 的默认值**，在 Tauri 项目里由 `bundle.fileAssociations[].description` 生成——定位这类"显示文本不对"的问题，先分清 Tauri 的 `name` 与 `description` 两个字段，别混淆。
+
+【两条可复用结论】
+1. **字段分工**：`description` = Windows-only，正是资源管理器 `Type` 列文本；`name` = macOS `CFBundleTypeName` + Windows 上的 **ProgID 键名**。因此"只想改显示文本"时**只改 `description`**：ProgID 键名不变，不产生需要手动清理的注册表残留键（对比改 `productName` 会留下旧 ProgID/安装目录残留）。权威依据在 `node_modules/@tauri-apps/cli/config.schema.json` 的 `FileAssociation` 定义里，读它比猜快。
+2. **改配置 ≠ 改已安装环境**：文件关联由**安装器**写注册表，改完 `tauri.conf.json` 对当前已安装版本**毫无影响**，必须重新打包安装才刷新。所以验证分两层——配置层可用 `cargo test`（tauri-build 解析 conf，等于编译期校验）确认合法；生效层只能等装包。
+
+【无需提权的取证手法】用只读方式查 `HKCU:\Software\Classes\<ProgID>` 即可看到实际显示的描述、`shell\open\command`、`DefaultIcon`，以及各扩展名指向哪个 ProgID —— 据此判断"是 ProGID 名还是默认值供给显示"，再决定改哪个字段，避免盲改。
+
+【环境约束（本轮实测）】沙箱 read-only 模式下，pwsh 处于 ConstrainedLanguage：[pscustomobject]、.NET 静态方法、COM 均不可用，取中文字符串会显示乱码——**用字符码（如「三维」=19977,22411；全角括号=65288/65289）判断内容**，比读乱码可靠。
+- [2026-10-14 11:26] [经验教训] 可选链消费的回调漏接是静默失败："操作时能动、运行时不动"指向常驻链路断裂；用三集合差集找全 + 源码扫描守卫（附反向验证） — 「回调经 options 传入、用 `this.onXxx?.()` 可选链消费」的架构里，**漏接一个回调是静默失败**——可选链正是掩盖它的元凶。
+
+【1｜症状分辨：功能"完全失效"但"某些操作下又正常"，要去找那条没死的路径】model-viewer 案例：播放动画时时间轴不动，但**点击/拖动时时间轴能动**。原因是 UI 有两条更新路径：① 每帧回写（`onAnimationTick`，已断）② 操作后**用返回值**回写（`emitAnimationState()` 的返回 → `applyAnimationResult`，仍通）。所以"操作时能动、运行时不动"这种反差，直接指向"常驻链路断了、离散链路还活着"。别被"能动"误导成"功能没坏"。
+
+【2｜修"漏接"类 bug 必须全量对照，而不是只补被发现的那一处】把这个类别的两个集合列全再求差集：**消费方**（grep `this\.on[A-Z]\w*\?\.\(`）与**供给方**（grep `this\.on[A-Z]\w*\s*=\s*options\.`），再加第三个集合**传入方**（组件里传给构造函数的 `onXxx:`）。三集合两两求差就能一次找全 —— 本例构造函数接了 onFps/onContextLost/onRenderError 却漏 onAnimationTick，只补一处即可，但**必须靠全量对照才能确认"只此一处"**。
+
+【3｜`?.()` 的代价：把"接线错误"降级成"无错误"】可选链适合"调用方可能没提供"，但**不适合**"组件一定会提供、只是忘了接线"（本例 ModelCanvas 一定会传）。此时静默失败比崩溃更难查——建议在新增任何回调时，同时加一条"三集合包含关系"的守卫测试。
+
+【4｜无法实例化的模块，用源码扫描做守卫测试】本项目 vitest 为 `node` 环境（无 WebGL），引擎无法实例化。可行的替代：读源文件 + 正则抽取上述三集合，断言包含关系。**必须做反向验证**（临时撤掉修复，确认测试变红）——否则守卫可能空转（例如正则没匹配到任何东西，测试照样绿）。本例撤掉修复后 2 例变红，证明守卫真的能抓。
 
 ## 行动指南 Action Guide
 
