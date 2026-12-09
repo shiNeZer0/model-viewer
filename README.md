@@ -141,7 +141,8 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单测
 
 > **当前版本 1.0.0**（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处同步；界面「关于」里的版本号由 vite 在构建期从 `package.json` 注入，不再硬编码）。
 > 1.0.0 的判定依据：M0~M6 七项里程碑全部完成、装包验收四项通过、性能基准达标（10 万面 81 fps / 40 万面 74.7 fps）。
-> 安装包将产出为 `src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe`；上一轮 0.1.0 已安装的实例需手动卸载一次。
+> **安装包已产出**：`src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe`（16.27 MB，
+> `FileVersion` / `ProductVersion` 均为 1.0.0）。已装的 0.1.0 直接覆盖安装即可；两者 `identifier` 相同，不会并存两条卸载记录。
 
 ## 收尾状态（M6 第 7 项：全部通过）
 
