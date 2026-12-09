@@ -5,8 +5,9 @@
  * 全部由 src/platform 承担，这里只处理两端的共同流程。
  */
 
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
+import { describeLargeFileConfirm, shouldConfirmLargeFile } from '../core/fileSizeGuard.js'
 import { LoadCancelledError, createLoadToken, loadModel } from '../core/three/ModelLoader.js'
 import { collectModelStats } from '../core/three/stats.js'
 import {
@@ -61,12 +62,56 @@ export function useModelOpen(engineRef) {
     }
   }
 
+  /**
+   * 超大文件的事前确认（设计文档 §8 #5）。
+   *
+   * 返回 true = 继续打开；false = 用户取消（调用方应就此收手，不要把状态改到 loading）。
+   *
+   * 放在**进入 loading 之前**：此时界面还是上一个模型/空态，取消的代价最小；
+   * 一旦 beginLoading 已经开始，用户取消后还得回滚状态，反而更容易留下半截界面。
+   */
+  async function confirmLargeFile(source) {
+    if (!shouldConfirmLargeFile(source?.sizeBytes, settings.warnFileSizeMB)) return true
+    try {
+      await ElMessageBox.confirm(
+        describeLargeFileConfirm({
+          fileName: source.name,
+          sizeBytes: source.sizeBytes,
+          warnFileSizeMB: settings.warnFileSizeMB,
+        }).message,
+        '文件较大',
+        {
+          type: 'warning',
+          confirmButtonText: '继续打开',
+          cancelButtonText: '取消',
+          // 关掉"点遮罩即关闭"：这类确认是有后果的选择，误触退出不如要求明确点取消
+          closeOnClickModal: false,
+        },
+      )
+      return true
+    } catch {
+      // ElMessageBox 取消时会 reject：这不是错误，只是用户选择不打开
+      ElMessage.info('已取消打开大文件')
+      return false
+    }
+  }
+
+  /**
+   * 加载并上屏一个来源。
+   *
+   * @returns {Promise<boolean>} true = 这次打开**确实开始了**（已进入 loading，
+   *   调用方可以据此换手 blob 句柄）；false = 没开始（引擎未就绪 / 用户在确认处取消）。
+   *   注意"加载失败"仍返回 true —— 那已经是一次真实的打开尝试，该换的手要继续换。
+   */
   async function openSource(source) {
     const engine = engineRef.value
     if (!engine) {
       ElMessage.error('渲染器尚未就绪，请稍后重试')
-      return
+      return false
     }
+
+    // 大文件先问一句再动状态：取消时当前模型与所有面板都保持原样
+    if (!(await confirmLargeFile(source))) return false
 
     // 同一时刻只允许一个加载在途：新的加载会让旧的结果作废
     currentToken?.cancel()
@@ -82,7 +127,8 @@ export function useModelOpen(engineRef) {
     try {
       // 桌面端：贴图若写成绝对路径（MTL 的 map_Kd 等），需要这个同步转换器把请求改写到 asset 协议
       const toAssetUrl = await ensureLocalPathConverter()
-      if (token.cancelled) return
+      // 到这里加载已经真的开始了：即使随后被取消，新句柄也该由调用方接管
+      if (token.cancelled) return true
 
       const result = await loadModel({
         url: source.url,
@@ -94,7 +140,7 @@ export function useModelOpen(engineRef) {
         onProgress: (event) => model.setProgress(event),
         onResourceError: (resourceUrl) => model.addMissingResource(resourceUrl),
       })
-      if (token.cancelled) return
+      if (token.cancelled) return true
 
       // 上屏（引擎内部会释放上一个模型的 GPU 资源）+ 统计
       const { disposal, shadeWarnings } = engine.setModel(result.root, {
@@ -128,14 +174,16 @@ export function useModelOpen(engineRef) {
 
       ElMessage.success(`${source.name} 加载完成（${Math.round(performance.now() - startedAt)} ms）`)
       void recordRecent(source)
+      return true
     } catch (error) {
       if (error instanceof LoadCancelledError) {
         model.reset()
-        return
+        return true
       }
       const message = describeError(error)
       model.setError(message)
       ElMessage.error(message)
+      return true
     } finally {
       if (currentToken === token) currentToken = null
     }
@@ -144,6 +192,10 @@ export function useModelOpen(engineRef) {
   /**
    * 打开一组来源。
    * 新来源的 blob URL 要等新模型上屏后再释放旧的，避免切换期间旧模型引用失效。
+   *
+   * **用户在大文件确认处取消时不能换手**：此时界面上仍是旧模型，而 Web 端的旧模型
+   * 正靠 `currentHandle` 持有的 blob URL 存活。若照旧把 `previousHandle.dispose()`
+   * 执行下去，旧模型的贴图会当场失效 —— 表现为"取消打开大文件，结果现有模型花掉"。
    */
   async function openFromSources(handle) {
     const sources = handle?.sources ?? []
@@ -159,8 +211,14 @@ export function useModelOpen(engineRef) {
     }
 
     const previousHandle = currentHandle
+    // 先只把 handle 记成"待定"：openSource 明确开始加载后才真正换手
+    const started = await openSource(first)
+    if (!started) {
+      // 取消了：新 handle 的 blob 用不上，就地释放；旧 handle 与当前模型原样保留
+      handle?.dispose?.()
+      return
+    }
     currentHandle = handle
-    await openSource(first)
     previousHandle?.dispose?.()
   }
 

@@ -8,6 +8,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
+import { DEFAULT_WARN_FILE_SIZE_MB, normalizeWarnFileSizeMB } from '../core/fileSizeGuard.js'
 import { readAllSettings, writeSetting } from '../platform/storage/index.js'
 import { describeError } from '../utils/error-messages.js'
 
@@ -18,6 +19,7 @@ const SETTING_KEYS = {
   grantMode: 'security.grantMode',
   maxPixelRatio: 'perf.maxPixelRatio',
   lowPerformance: 'perf.lowPerformance',
+  warnFileSizeMB: 'perf.warnFileSizeMB',
 }
 
 export const useSettingsStore = defineStore('settings', () => {
@@ -31,6 +33,11 @@ export const useSettingsStore = defineStore('settings', () => {
    * 默认关 —— 它换掉的是默认观感，必须由用户显式选择。
    */
   const lowPerformance = ref(false)
+  /**
+   * 超大文件的事前确认阈值（MB，见 core/fileSizeGuard.js）。
+   * 允许调大以减少打扰，但不允许关掉：0 / 负数 / NaN 会被归一成默认值。
+   */
+  const warnFileSizeMB = ref(DEFAULT_WARN_FILE_SIZE_MB)
 
   const loaded = ref(false)
   const loadError = ref('')
@@ -52,6 +59,10 @@ export const useSettingsStore = defineStore('settings', () => {
       }
       if (typeof saved[SETTING_KEYS.lowPerformance] === 'boolean') {
         lowPerformance.value = saved[SETTING_KEYS.lowPerformance]
+      }
+      if (saved[SETTING_KEYS.warnFileSizeMB] !== undefined) {
+        // 归一而不是直接赋值：库里可能残留旧版写坏的 0 / 字符串
+        warnFileSizeMB.value = normalizeWarnFileSizeMB(saved[SETTING_KEYS.warnFileSizeMB])
       }
       loadError.value = ''
     } catch (error) {
@@ -99,6 +110,12 @@ export const useSettingsStore = defineStore('settings', () => {
     await persist('lowPerformance', lowPerformance.value)
   }
 
+  async function setWarnFileSizeMB(value) {
+    // 先归一**再**落库：让磁盘里也永远是合法值，而不是留给下次读取时补救
+    warnFileSizeMB.value = normalizeWarnFileSizeMB(value)
+    await persist('warnFileSizeMB', warnFileSizeMB.value)
+  }
+
   return {
     SETTING_KEYS,
     autoRotate,
@@ -106,6 +123,7 @@ export const useSettingsStore = defineStore('settings', () => {
     grantMode,
     maxPixelRatio,
     lowPerformance,
+    warnFileSizeMB,
     loaded,
     loadError,
     load,
@@ -114,5 +132,6 @@ export const useSettingsStore = defineStore('settings', () => {
     setGrantMode,
     setMaxPixelRatio,
     setLowPerformance,
+    setWarnFileSizeMB,
   }
 })

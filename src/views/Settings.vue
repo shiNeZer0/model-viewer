@@ -130,6 +130,18 @@
             />
             <span class="settings__inline-hint">秒后停止渲染（0 = 不停止），再次操作画面会自动唤醒</span>
           </el-form-item>
+          <el-form-item label="大文件提醒阈值">
+            <el-input-number
+              :model-value="settings.warnFileSizeMB"
+              :min="1"
+              :max="4096"
+              :step="50"
+              @change="settings.setWarnFileSizeMB"
+            />
+            <span class="settings__inline-hint">
+              MB；打开超过该体积的模型前会先确认一次（不能关闭，只能调大）
+            </span>
+          </el-form-item>
         </el-form>
         <p class="settings__hint">
           高分屏上把像素比降到 1.0 能显著提升大模型帧率；此值会在下一次渲染时生效。
