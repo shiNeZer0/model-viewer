@@ -646,6 +646,29 @@ assets/hdr/
 【提交后复验】`pnpm test` **524/524 通过（45 文件）**、`scripts/diagnose-sfc.cjs` 15/15 通过。未跑 cargo test（零 Rust 改动）。
 
 【仍待办】`threejs-reference/`（24 个文件参考包）仍未被跟踪，是否入库未定；B 组 4 个功能缺口与 §29.4 性能基准数字均未动（详见设计文档 §46.6）；§46.5 的矮窗口滚动验收只能真机做。
+- [2026-12-09 15:39] [工作记录] 超大文件事前确认落地（§47）：顺带修掉"取消打开大文件会把当前模型贴图弄花"的既有缺陷 — model-viewer 落地「超大文件事前确认」（设计文档 §47，提交 `5b86240` + 文档 `9807407` + 记忆 `cb661a1`，**已推送**，远端 origin/main = cb661a1）。
+
+【做了什么】
+- 新增纯函数 `src/core/fileSizeGuard.js`：`normalizeWarnFileSizeMB`（归一 1~4096 MB）、`resolveWarnFileSizeBytes`、`shouldConfirmLargeFile`（严格大于才确认）、`describeLargeFileConfirm`（生成文案）。
+- 设置项 `perf.warnFileSizeMB`（默认 200 MB）+ 设置页「大文件提醒阈值」（名输入 1~4096，步进 50）。
+- 接线：`useModelOpen` 在 `model.beginLoading` **之前**确认，确认框 `closeOnModal: false`。
+
+【三条可复用的设计判据】
+1. **"关闭保护"不该是一个选项**：0 / 负数 / NaN / 非数字一律归一回默认值，而不是解释成"关掉"。觉得阈值吵的正确解法是**调大**（上限 4096 MB 足够覆盖真实模型），不是关掉。测试专门锁住这条（"非法值不能变成永不提醒"）。
+2. **确认时机放在状态变更之前**：在 `beginLoading` 前问，取消时代价最小、无需回滚；先进入 loading 再问就得回滚状态，容易留半截界面。
+3. **边界取"严格大于"**：正好等于阈值不打扰用户；大小未知（0 / NaN）一律不确认 —— 探测失败的文件后面会被更明确的错误拒掉，不该用"未知大小"恐吓。
+
+【顺带修掉一个既有缺陷（不是本功能引入，值得单独记）】
+`openFromSources` 的换手顺序是：先 `currentHandle = handle`，再 `await openSource(first)`，最后**无条件** `previousHandle.dispose()`。Web 端当前模型正靠旧句柄持有的 blob URL 存活，于是只要 `openSource` 提前返回（**用户在大文件确认处取消**），旧句柄仍会被释放 → 表现为"取消打开大文件，结果当前模型贴图全花掉"。
+**修法**：`openSource` 改为返回 `boolean`（true = 这次打开**确实开始了**），调用方据此决定是否换手；取消分支只释放**新**句柄、保留旧句柄。
+**易写错的细节**：加载失败 / 被取消**仍返回 true**（那已是一次真实的打开尝试，该换的手必须继续换），只有"根本没开始"（引擎未就绪、用户取消确认）才返回 false。
+
+【测试与反向验证】新增 `fileSizeGuard.test.js`（12 例）、`settingsStore.test.js`（9 例 —— 该 store 此前**完全没有测试**）、`useModelOpen.wiring.test.js`（7 例源码扫描守卫，沿用 `ViewerEngine.wiring.test.js` 那套"用源码扫描把静默失效变成可断言失败"的手法）。
+**守卫做了反向验证**：临时把换手顺序改回旧写法 → 精确变红 2 例（`openFromSources 依据返回值决定是否换手`、`取消分支里只释放新句柄`），随后还原复绿。守卫断言的是**语句的相对顺序**与**分支归属**，不是返回值 —— 因为返回值测不出这条 bug。
+
+【验证】`pnpm test` **552/552（48 文件，基线 524/45）**、`diagnose-sfc.cjs` 15/15、`pnpm build` 成功；未跑 cargo test（零 Rust 改动）。
+
+【真机待验（§47.5）】超阈值弹框文案；**取消后当前模型与贴图不变**（§47.2 那个缺陷的验收点）；继续打开正常；阈值调到 4096 后不再弹、库内非法值回落 200。
 
 ## 经验教训 Lessons Learned
 
@@ -1182,6 +1205,32 @@ materialProperties.environment = ( material.isMeshStandardMaterial || material.i
 【6｜验证基线先跑再下结论】本轮先跑 pnpm test / cargo test / diagnose-sfc / pnpm build 四项全绿，才敢说"不是坏了而是没做"。注意环境约束：vitest 与 vite build 在受限沙箱下 `spawn EPERM`（esbuild 启动子进程被拒），需 danger-full-access；受限沙箱下只能跑纯 node 脚本（如 diagnose-sfc.cjs）。
 
 【适用范围】任何"接手旧项目/阶段性体检"的清点任务；不适用于只需回答单一 bug 的场景。
+- [2026-12-09 15:39] [经验教训] 异步编排里的"换手"必须晚于"确认要换"；守卫测试要断言顺序与分支归属并做反向验证 — 在前端编排层修「资源生命周期」类缺陷时确认的可复用判据（model-viewer 的 `openFromSources` 换手顺序那次）：
+
+【1｜"换手"必须晚于"确认要换"】持有资源的句柄（blob URL、file handle、连接、订阅）切换时，正确顺序是：
+```
+const ok = await 真正开始的操作()   // 返回"是否真的开始了"
+if (!ok) { 释放新句柄; return }      // 旧句柄与当前状态原样保留
+旧句柄的引用 = ok ? 旧句柄 : (不换)
+currentHandle = 新句柄; 旧句柄.release()
+```
+**反面写法**（本项目踩过的）：`currentHandle = 新句柄` 写在 `await` 之前，随后无条件 `旧句柄.dispose()` —— 一旦被 await 的操作提前返回（用户取消、前置校验失败），旧资源照样被释放，而界面还在用它。
+**识别信号**：看到一个 `await` 两侧夹着"换手"与"释放旧资源"，就要问"如果 await 的这条路径提前 return 会怎样"。这类"提前 return 分支"往往不是错误路径（用户取消、未就绪），所以平时手工测试根本碰不到。
+
+【2｜把"是否真的开始"做成返回值，而不是让调用方猜】让 `openSource` 返回 `boolean`（true = 这次操作确实开始了），调用方据此决定后续动作。**不要**让调用方自己判断（比如比对 `model.status`），那是把内部知识复制出去 —— 与本项目既有教训"不要把函数内部已知的中间结果做成参数交给调用方"同源。
+
+【3｜"失败/取消"与"没开始"是两回事】加载失败、加载被取消，**都算"开始了"**（该换的手必须继续换、该释放的旧资源要继续释放）；只有"根本没进入流程"（引擎未就绪、用户在确认框点取消）才算没开始。混淆这两者会导致要么资源泄漏、要么旧模型被误释放。
+
+【4｜守卫测试要断言"顺序"与"分支归属"，不要断言返回值】这类缺陷的返回值在两种写法下都可能正确（只测返回值测不出来）。有效做法：读源码、剥掉注释，断言
+- `确认调用` 的位置 **在** `beginLoading` **之前**；
+- `currentHandle = handle` 的位置 **在** `const started = await openSource()` **之后**；
+- `!started` 分支体内**包含**新句柄的 dispose、**不包含**旧句柄的 dispose。
+
+【5｜守卫必须做反向验证，否则可能空转】把修复临时改回旧写法，确认**精确的那几条**用例变红，再还原复绿。本轮撤掉修复后红 2 例，证明守卫真的能抓。（这是本项目既有惯例，`ViewerEngine.wiring.test.js` 那次也是靠它。）
+
+【6｜断言含数字文案时要用足够长的上下文】本轮两次踩到子串包含：`expect(msg).not.toContain('0 MB')` 被 `300.0 MB` 命中；改成 `'0 MB 的提醒阈值'` 又被 `200 MB 的提醒阈值` 命中（"200"末尾就是"0"）。**做法**：断言包含完整的语义短语（`超过 200 MB 的提醒阈值`）而不是裸数字片段。
+
+【适用范围】任何持有资源句柄的异步编排（打开文件、上传、订阅、连接池、缓存切换）；`[4][5]` 适用于无 WebGL/DOM 的纯 Node 测试环境里验证编排逻辑。
 
 ## 行动指南 Action Guide
 
@@ -1299,26 +1348,27 @@ materialProperties.environment = ( material.isMeshStandardMaterial || material.i
 【复用要点】① 见到 `grantWrite(<workspace>)` / `SetNamedSecurityInfoW failed` 先想到**目录权限**，别去折腾 registry 或代理；② 脚本必须不受限运行，且**一次调用**即完成诊断+修复，不要拆成两次；③ 本项目的 `-Out` 不要放在技能资源目录（技能卸载即删）。
 
 【同类经验（本会话已确认）】vitest / vite / cargo 拉新依赖 / `pnpm tauri build` / `git push` 在受限沙箱下都需 `sandbox_permissions: danger-full-access`：vitest 与 vite 是子进程命名管道限制（`spawn EPERM`），git push 是 ssh 经 `sh.exe` 包装（`couldn't create signal pipe`）。纯本地 git 命令与 `node scripts/diagnose-sfc.cjs` 不需要放宽。
-- [2026-12-09 15:26] [行动指南] model-viewer 收尾待办：A 组布局与文档已完成；剩 4 个功能缺口待拍板 + 性能基准仍空白 + 改动未提交 — model-viewer 收尾待办（截至 2026-12-09 收尾轮之后）。**A 组已完成，本条目只剩 B/C/D 三组。**
+- [2026-12-09 15:26] [行动指南] model-viewer 待办（远端 cb661a1）：A 组+B1 大文件确认已完成；剩授权目录重试等 3 项 + 性能基准仍空白 — model-viewer 收尾待办（截至 2026-12-09，远端 cb661a1）。**A 组与 B1 均已完成，只剩下面这些。**
 
-【A｜已完成（本轮"动手"时做掉，不要再做）】
-1. ✅ `ModelInfoPanel.vue` 与 `DisplayPanel.vue` 已补 `max-height: calc(100vh - 130px)` + `> * { flex-shrink: 0 }`，四个面板全部对齐（详见 §46.1 与记忆 ac8d53ed0680）。
-2. ✅ 文档漂移 5 处已修：§45.6 改"已解决"、§31.4 改写、安装包名/体积 4 处（`ModelViewer_0.1.0_x64-setup.exe` / 16.26 MB）、README 功能清单补齐、`public/favicon.svg` 已删。
-3. ✅ 本轮记录写进设计文档 **§46**（含 46.6「本轮没做的 5 项」，防止被误认已做）。
+【已完成（不要再做）】
+- A1 ✅ `ModelInfoPanel` / `DisplayPanel` 补齐 `max-height: calc(100vh - 130px)` + `> * { flex-shrink: 0 }`（四个面板全部对齐，§46.1）。
+- A2 ✅ 文档漂移 5 处已修（§45.6 改已解决、§31.4 改写、安装包名/体积 4 处、README 功能清单、删 `public/favicon.svg`）。
+- A3 ✅ 设计文档 §46（本轮记录 + 46.6 未做清单）。
+- **B1 ✅ 超大文件事前确认已落地**（§47，提交 `5b86240`）：`src/core/fileSizeGuard.js` 纯函数 + `perf.warnFileSizeMB`（默认 200 MB，范围 1~4096，不可关闭只能调大）+ 设置页「大文件提醒阈值」；确认发生在 `beginLoading` 之前。**顺带修掉既有缺陷**：`openFromSources` 先换手 `currentHandle` 再 `await openSource`，取消时会把旧句柄 dispose 掉 → Web 端当前模型贴图当场失效；现改为 `openSource` 返回 boolean，取消分支只释放新句柄。
 
-【B｜功能缺口，仍需用户逐个拍板（均未实现）】
-1. 超大文件事前确认：`perf.warnFileSizeMB`（默认 200MB）+ `useModelOpen` 打开前 `ElMessageBox.confirm`。§8 #5 承诺过，当前零实现。
-2. 「授权该目录…」一步重试：`ModelInfoPanel` 缺失资源块加重试按钮 + platform 层对外重授权入口。§8 #3 承诺过。
-3. FBX/OBJ/PLY/3MF 字节级进度（低价值，目前只有 STL 与 glTF 接 `onFileProgress`）。
-4. `scan_supported_files`（拖入目录展开，低价值，可正式标"不做"）。
+【B｜剩余功能缺口，仍需用户逐个拍板】
+1. **「授权该目录…」一步重试**（§8 #3）：`ModelInfoPanel` 的 missingResources 只列清单，无重试按钮；platform 层也无对外重授权入口。**下一项最值得做。**
+2. FBX/OBJ/PLY/3MF 字节级进度（§20.2 第 3 条，低价值；目前只有 STL 与 glTF 接 `onFileProgress`）。
+3. `scan_supported_files`（拖入目录展开，§5.3 Phase 6 可选，低价值，可正式标"不做"）。
 
-【C｜只能真机做（代码侧已就绪）】
-- **§29.4 性能基准数字仍完全空白**（10 万 / 40 万面 FPS + 性能快照文本）。素材已备：`benchmark-models/large-100352.stl`、`large-399618.stl`，按 §29.1 流程（F 适配 → I 开 HUD → 静止 5s 读 FPS → T 转盘再读 → 点「复制性能快照」）。现多了阴影+GTAO 固定开销，比当初更需要这组数字。
-- §46.5 矮窗口下两个面板能否滚到最后一行（本轮 CSS 的验收点）。
-- §45.5 内置全景 `tauri.localhost` 下 `/hdr/*.hdr` 能否真取到；§45.8 竞态修复后连切两张是否稳定；84d89b3 动画时间轴修复是否生效。
-- productName 改名副作用：旧 `%LOCALAPPDATA%\三维模型查看器\` 会在下次装包后残留，需手动卸载一次。
+【C｜只能真机做】
+- **§29.4 性能基准数字仍完全空白**（10 万 / 40 万面 FPS + 性能快照文本）。素材：`benchmark-models/large-100352.stl`、`large-399618.stl`；流程见 §29.1。现多了阴影+GTAO 固定开销，比当初更需要这组数字。
+- 矮窗口（800×600 或更小）下模型信息页/显示页能否滚到最后一行（§46.5）。
+- 大文件确认的 4 条验收（§47.5）：超阈值弹框文案、**取消后当前模型与贴图不变**、继续打开正常、阈值调到 4096 后不再弹且库内非法值回落 200。
+- §45.5 内置全景 `tauri.localhost` 下 `/hdr/*.hdr` 能否真取到；§45.8 竞态修复后连切两张是否稳；84d89b3 动画时间轴修复是否生效。
+- productName 改名副作用：旧 `%LOCALAPPDATA%\三维模型查看器\` 下次装包后残留，需手动卸载一次。
 
-【D｜工作区状态】本轮改动 6 个文件（README、docs/设计文档.md、两个面板、删除 public/favicon.svg、PROJECT_MEMORY.md）**均未提交**；`threejs-reference/`（24 文件参考包）仍 untracked。main 与 origin/main 一致（b972be4）。提交与否等用户决定，不要擅自 git 操作。
+【D｜工作区】干净（仅 `threejs-reference/` 24 文件参考包仍 untracked，是否入库未定）。main 与 origin/main 一致（cb661a1）。
 
 ## 备注 Notes
 
