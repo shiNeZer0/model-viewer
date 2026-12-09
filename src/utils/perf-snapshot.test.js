@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { activeChannelLabels, activePassNames, formatPerfSnapshot } from './perf-snapshot.js'
+import {
+  activeChannelLabels,
+  activePassNames,
+  describeShadow,
+  formatPerfSnapshot,
+} from './perf-snapshot.js'
 
 /** 一份典型的成功快照：饱和度被调到 1.4，因此饱和度 pass 应当生效 */
 function makeSnapshot(overrides = {}) {
@@ -35,6 +40,7 @@ function makeSnapshot(overrides = {}) {
     },
     render: { triangles: 100352, calls: 1, geometries: 1, textures: 0 },
     lighting: { directional: 3, hemisphere: true },
+    shadow: { enabled: true, autoUpdate: false, lightCasts: true, catcher: true },
     idleMs: 5000,
     gpu: 'NVIDIA GeForce RTX 4060',
     webglVersion: 'WebGL2',
@@ -154,5 +160,40 @@ describe('formatPerfSnapshot', () => {
     expect(formatPerfSnapshot(null)).toBe('')
     expect(formatPerfSnapshot(undefined)).toBe('')
     expect(formatPerfSnapshot('abc')).toBe('')
+  })
+})
+
+describe('describeShadow', () => {
+  it('四项一起打出来（只打"阴影=开"排不出问题）', () => {
+    // 曾经"模型完全没有阴影"是两个根因叠加：光源没开 castShadow + 接收面没建
+    const text = describeShadow({
+      enabled: true,
+      autoUpdate: false,
+      lightCasts: true,
+      catcher: true,
+    })
+    expect(text).toBe('开=是,每帧重算=否,主光投影=是,接收面=是')
+  })
+
+  it('关掉时也能看出是"整体关"还是"某一环没通"', () => {
+    const text = describeShadow({
+      enabled: true,
+      autoUpdate: true,
+      lightCasts: false,
+      catcher: false,
+    })
+    // 开了但主光不投影、也没有接收面 —— 这正是那个 bug 的形态
+    expect(text).toContain('开=是')
+    expect(text).toContain('主光投影=否')
+    expect(text).toContain('接收面=否')
+  })
+
+  it('autoUpdate 为 true 表示每帧重算（应始终为否，否则是回归）', () => {
+    expect(describeShadow({ autoUpdate: true })).toContain('每帧重算=是')
+  })
+
+  it('缺失字段打印占位符而不是 undefined', () => {
+    expect(describeShadow(undefined)).toBe('—')
+    expect(describeShadow(null)).toBe('—')
   })
 })

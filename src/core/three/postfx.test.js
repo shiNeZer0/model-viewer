@@ -156,9 +156,15 @@ describe('PostFx 的 pass 跳过与 MSAA 档位', () => {
     expect(info.toneMapping).toBe('aces')
     expect(info.exposure).toBe(1.2)
     expect(info.samples).toBe(DEFAULT_POSTFX_SAMPLES)
+    /*
+     * 名字必须**稳定可读**，不能用 constructor.name ——
+     * 生产构建会压缩类名，快照里会变成 `Ml → e → jl`（真实发生过）。
+     * 内置 pass 走 passLabels 补的 'RenderPass' / 'OutputPass'，
+     * 通道 pass 用自己的 name（这里是饱和度通道的 'mv-postfx-saturation'）。
+     */
     expect(info.passes.map((pass) => pass.name)).toEqual([
       'RenderPass',
-      'ShaderPass',
+      'mv-postfx-saturation',
       'OutputPass',
     ])
   })

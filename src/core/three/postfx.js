@@ -122,6 +122,12 @@ export class PostFx {
      * Map 的插入顺序就是管线顺序（组装时按 order 升序插入）。
      */
     this.channels = new Map()
+    /**
+     * pass → 稳定名字。生产构建会压缩类名，`constructor.name` 在快照里会变成
+     * `Ml → e → jl`（实际发生过），因此组装时就把可读名字记下来。
+     * three 自带的 RenderPass / ShaderPass / OutputPass 不设 name，只能在这里补。
+     */
+    this.passLabels = new Map()
     const definitions = [...(options.channels ?? DEFAULT_CHANNELS)].sort(
       (left, right) => left.order - right.order,
     )
@@ -269,7 +275,10 @@ export class PostFx {
       samples: this.samples,
     })
     const composer = new EffectComposer(this.renderer, renderTarget)
-    composer.addPass(new RenderPass(this.scene, this.camera))
+    const renderPass = new RenderPass(this.scene, this.camera)
+    // 内置 pass 自己没有 name，压缩后会读不出是什么，这里补可读标签
+    this.passLabels.set(renderPass, 'RenderPass')
+    composer.addPass(renderPass)
 
     /*
      * 通道一次性全部建好，之后靠 pass.enabled 启停 ——
@@ -282,12 +291,16 @@ export class PostFx {
         continue
       }
       state.pass = pass
+      // 通道自己写的 name 优先；没写就用 id 兜底，保证快照永远可读
+      this.passLabels.set(pass, pass.name || `mv-postfx-${state.definition.id}`)
       composer.addPass(pass)
       this.syncChannel(state)
     }
 
     // OutputPass 负责色调映射与 sRGB 输出，必须放在最后
-    composer.addPass(new OutputPass())
+    const outputPass = new OutputPass()
+    this.passLabels.set(outputPass, 'OutputPass')
+    composer.addPass(outputPass)
 
     this.composer = composer
     if (this.size) this.applySize()
@@ -363,7 +376,16 @@ export class PostFx {
       // 恒等 pass 已被跳过（saturation === 1）
       saturationPassSkipped: saturationState ? this.isIdentity(saturationState) : false,
       passes: (this.composer?.passes ?? []).map((pass) => ({
-        name: pass.constructor?.name ?? 'Pass',
+        /*
+         * 优先用 pass.name（各通道自己写好的 `mv-postfx-*`），
+         * 回退到 push 时记下的标签，最后才用构造器名。
+         *
+         * 为什么不能只用 `constructor.name`：生产构建会压缩类名，
+         * 快照里就变成 `Ml → e → jl` 这种读不出任何信息的东西（实际发生过）。
+         * three 自带的 RenderPass / ShaderPass / OutputPass 没有 name，
+         * 它们的 constructor.name 在压缩后也会变，所以统一走 `this.passLabels`。
+         */
+        name: pass.name || this.passLabels.get(pass) || pass.constructor?.name || 'Pass',
         enabled: pass.enabled !== false,
       })),
       channels: this.describeChannels(),

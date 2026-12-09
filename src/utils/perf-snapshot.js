@@ -68,7 +68,26 @@ export function formatPerfSnapshot(snapshot) {
     )}｜贴图=${num(render.textures)}`,
     `平行光=${num(lighting.directional)}｜半球光=${
       lighting.hemisphere ? '开' : '关'
-    }｜空闲阈值=${num(snapshot.idleMs)}ms`,
+    }｜阴影=${describeShadow(snapshot.shadow)}｜空闲阈值=${num(snapshot.idleMs)}ms`,
     `GPU=${snapshot.gpu ?? DASH}｜${snapshot.webglVersion ?? DASH}`,
   ].join('\n')
+}
+
+/**
+ * 阴影一行说清四件事：开关、是否每帧重算、主光是否投影、接收面在不在。
+ *
+ * 这四项必须都打出来：曾经有一次"模型完全没有阴影"就是两个根因叠加
+ * （光源侧没开 castShadow + 接收面没建），只打"阴影=开"根本排不出来。
+ * @param {{enabled?: boolean, autoUpdate?: boolean, lightCasts?: boolean, catcher?: boolean}} shadow
+ */
+export function describeShadow(shadow) {
+  if (!shadow || typeof shadow !== 'object') return DASH
+  const onOff = (value) => (value ? '是' : '否')
+  return [
+    `开=${onOff(shadow.enabled)}`,
+    // autoUpdate=true 表示每帧重渲 shadow map（固定开销），应始终为"否"
+    `每帧重算=${onOff(shadow.autoUpdate)}`,
+    `主光投影=${onOff(shadow.lightCasts)}`,
+    `接收面=${onOff(shadow.catcher)}`,
+  ].join(',')
 }

@@ -186,6 +186,19 @@ export class ViewerEngine {
     /** 下一帧需要重渲阴影贴图 */
     this.shadowNeedsUpdate = false
 
+    /*
+     * 统计口径：关掉 three 的自动重置，改为**每帧渲染前手动重置一次**。
+     *
+     * 为什么必须这么做：`info.autoReset` 默认 true，而 three 在每次 `renderer.render()`
+     * **开始时**就重置计数。后处理路径一帧要调很多次 render（RenderPass + 每个通道的
+     * FullScreenQuad + OutputPass），于是 info 里留下的是**最后那个全屏 pass** 的数字 ——
+     * 快照里出现 `三角面=1｜drawCall=1` 就是这么来的（一个全屏三角形正好是 1 面 1 次）。
+     * 那不是模型的开销，把它当基准数据会得出完全错误的结论。
+     *
+     * 改成 false 后，`renderFrame()` 在整帧开始处置零，读数即为整帧累计值。
+     */
+    this.renderer.info.autoReset = false
+
     this.scene = new Scene()
     this.camera = new PerspectiveCamera(50, 1, 0.01, 1000)
     this.camera.position.set(3, 2.2, 3.4)
@@ -610,6 +623,12 @@ export class ViewerEngine {
   renderFrame() {
     if (this.disposed) return
     try {
+      /*
+       * 整帧开始前清零渲染统计（autoReset 已在构造函数里关掉，见那里的说明）。
+       * 必须在这里而不是 render 之后：three 是在每次 render() **开始时**重置的，
+       * 一帧内多次 render 会让后一次把前一次的数字冲掉。
+       */
+      this.renderer.info.reset()
       /*
        * autoUpdate 关掉后，three 只在 needsUpdate 为 true 的那一帧重渲 shadow map，
        * 渲完自动置回 false。所以这里只负责把"内容变了"的标记翻译成一次重渲。
