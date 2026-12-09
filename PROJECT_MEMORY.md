@@ -1516,25 +1516,33 @@ expect(b).toBeGreaterThan(a)
 【复用要点】① 见到 `grantWrite(<workspace>)` / `SetNamedSecurityInfoW failed` 先想到**目录权限**，别去折腾 registry 或代理；② 脚本必须不受限运行，且**一次调用**即完成诊断+修复，不要拆成两次；③ 本项目的 `-Out` 不要放在技能资源目录（技能卸载即删）。
 
 【同类经验（本会话已确认）】vitest / vite / cargo 拉新依赖 / `pnpm tauri build` / `git push` 在受限沙箱下都需 `sandbox_permissions: danger-full-access`：vitest 与 vite 是子进程命名管道限制（`spawn EPERM`），git push 是 ssh 经 `sh.exe` 包装（`couldn't create signal pipe`）。纯本地 git 命令与 `node scripts/diagnose-sfc.cjs` 不需要放宽。
-- [2026-12-09 15:26] [行动指南] model-viewer 收尾定案（远端 87b81cd）：代码侧无待办，两项已定"不做"，只剩性能基准与装包验收 — model-viewer 收尾定案（2026-12-09，远端 **87b81cd**）。**代码侧已无待办**，只剩只有人能做的真机验收。
+- [2026-12-09 15:26] [行动指南] model-viewer 最终状态（远端 aec991b）：装包验收已核实三项、仅单实例转交无证据待验 1 分钟 — model-viewer 收尾定案（2026-12-09，远端 **aec991b**）。**代码侧无待办**；装包验收已按本机证据核实，**只剩 1 项需 1 分钟专验**。
 
 【已完整收口，不要重做】
 - A1 ✅ 四个侧栏面板布局对齐（`max-height` + `> * { flex-shrink: 0 }`，§46.1）
-- A2 ✅ 文档漂移 5 处已修（§45.6 / §31.4 / 安装包名与体积 4 处 / README 功能清单 / 删 `public/favicon.svg`）
-- A3 ✅ 设计文档 §46 本轮记录
-- B1 ✅ 超大文件事前确认（§47，`5b86240`）：`core/fileSizeGuard.js` + `perf.warnFileSizeMB`（默认 200 MB，1~4096，不可关闭只能调大）+ 设置页阈值项；确认在 `beginLoading` 之前。顺带修掉 `openFromSources` 先换手导致"取消打开大文件把当前模型贴图弄花"的既有缺陷
-- B2 ✅ 缺失外部资源一步重试（§48，`b9b3a2a`）：`core/missingResources.js` + `platform.grantModelDirectory()`（复用 `allow_asset_paths` 的 parent-recursive，**零 Rust 改动**）+ `useModelOpen.retryMissingResources()` + 信息面板按钮；SO 关键取舍：重试固定用 parent-recursive、必须重新加载、结果三态
+- A2 ✅ 文档漂移 5 处已修；A3 ✅ §46 记录
+- B1 ✅ 超大文件事前确认（§47，`5b86240`）：`core/fileSizeGuard.js` + `perf.warnFileSizeMB`（默认 200 MB，1~4096，不可关闭只能调大）+ 设置页阈值；确认在 `beginLoading` 之前；顺带修掉"取消打开大文件把当前模型贴图弄花"
+- B2 ✅ 缺失资源一步重试（§48，`b9b3a2a`）：零 Rust 改动，复用 `allow_asset_paths` 的 parent-recursive；必须重载、结果三态
+- ✅ 性能快照三处采集缺陷已修（§49，`927eee4`）：`info.autoReset`、passLabels、describeShadow
+- ✅ **性能基准已回填**（§29.4.1，`33ed779`）：10 万面 **81 fps** / 40 万面 **74.7 fps**，均超 §9 目标。**判据必须用累计帧差，快照 `FPS` 字段被 vsync 钳在 75**
 
-【❌ 决定不做（用户 2026-12-09 明确，已在 §46.6 与各原出处标注，不要重做）】
-1. FBX/OBJ/PLY/3MF 字节级加载进度。理由：要按各 loader 实现分别接线（OBJ/MTL 两条线、PLY 直读、3MF 解 zip），还要处理无 Content-Length 时 percent 恒 0；收益只是遮罩上的百分比，现有实现已给出资源级/不确定进度。**若以后要捡**：在 `formatLoaders.js` 四个 loader 里透传 `onProgress`，接口已存在于 `ModelLoader.loadModel` 的 `onFileProgress`。
-2. `scan_supported_files`（拖入目录展开）。理由：与「一次只开一个模型」冲突；"目录里 50 个模型打开哪个"没有比让用户自己选更好的答案；还得新增 Rust 命令。**若以后要捡**：需新命令 + "选哪个"的 UI，先有明确需求再动。
+【❌ 决定不做（用户 2026-12-09 明确，已在各原出处标注，不要重做）】
+1. FBX/OBJ/PLY/3MF 字节级进度（若捡：`formatLoaders.js` 四 loader 透传 `onProgress`，接口已存在于 `ModelLoader.loadModel` 的 `onFileProgress`）
+2. `scan_supported_files`（拖入目录展开，与「一次只开一个模型」冲突）
 
-【⏳ 只剩真机验收（代码侧已就绪）】
-1. **§29.4 性能基准数字**（最该做、至今完全空白）：`benchmark-models/large-100352.stl`、`large-399618.stl` 已生成；流程 §29.1：打开 → `F` 适配 → `I` 开 HUD → 静止 5 s 读 FPS → `T` 转盘再读 → 点「复制性能快照」把文本回填。现多了阴影+GTAO 固定开销，比当初更需要这组数字。
-2. **装包后的"双击打开"验收**：安装 `ModelViewer_0.1.0_x64-setup.exe`（16.26 MB），验证 7 种扩展名双击可开、程序已运行时再双击复用同一窗口并置前。注意旧 `%LOCALAPPDATA%\三维模型查看器\` 需手动卸载一次。
-3. 各节「仍需人工确认」条目：§46.5 矮窗口滚动、§47.5 大文件确认 4 条（**重点：取消后当前模型与贴图不变**）、§48.4 一步重试 4 条、§45.5 内置全景 `/hdr/*.hdr` 能否取到。
+【装包验收（§29.4.4）—— 靠本机证据核实，非采信口头说法】
+| 项 | 结论 | 依据 |
+|---|---|---|
+| 已安装 | ✅ | `HKCU\...\Uninstall` 有 ModelViewer 0.1.0 → **`D:\Programs\ModelViewer`**（用户安装时改过路径，不是默认的 `%LOCALAPPDATA%`）；exe 25.62 MB / 2026-10-14 11:39:16，与 InstallDate=20261014 吻合 |
+| 7 种扩展名关联 | ✅ | `HKCU\Software\Classes` 下 .glb/.gltf/.stl/.fbx/.obj/.ply/.3mf 的 ProgID 统一为「三维模型文件」，打开命令指向已安装 exe |
+| 关联启动链路 | ✅ | `app.log` 中 `startup_model_path` 带模型参数命中 **18 次**，最早 2026-10-26，跨 6 个目录（含中文路径/不同盘符） |
+| **单实例转交** | ⚠️ **无证据** | `app.log` 中「检测到重复启动」（`lib.rs:53`）**命中 0 次**。已排除装旧版：从 exe 二进制检出 `检测到重复启动`/`转发待打开文件失败`/`startup_model_path`/`open-model-path` 四个字符串 |
 
-【环境与仓库】`threejs-reference/`（24 文件参考包）仍 untracked，是否入库未定。main 与 origin/main 一致（87b81cd）。验证基线：vitest 573/573（49 文件）、cargo 48/48、diagnose-sfc 15/15、build 成功。
+【唯一剩的待验步骤（§29.4.5，约 1 分钟）】用 `D:\Programs\ModelViewer\model-viewer.exe` 打开一个模型 → **保持窗口开着**再双击另一个模型 → 期望不出现第二个窗口、原窗口置前并切换模型；随后日志应出现 `检测到重复启动` 一行。若出现两个窗口则 §27 存在缺陷。**注意："从未被走到" ≠ "功能失败"，两者不要混写。**
+
+【仍无数字的两项（低优先）】§29.4.3：① GTAO 虽 `defaultEnabled: true` 但首份快照里未出现在生效 pass（可能是历史持久化关过，需确认开关为开后重采）；② 泛光/景深未开，§37.6 关心的那笔固定开销仍未测到。
+
+【环境与仓库】`threejs-reference/`（24 文件参考包）仍 untracked。main 与 origin/main 一致（aec991b）。验证基线：vitest **577/577（49 文件）**、cargo 48/48、diagnose-sfc 15/15、build 成功。
 
 ## 备注 Notes
 
