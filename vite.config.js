@@ -1,9 +1,25 @@
+import { readFileSync } from 'node:fs'
+
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import Icons from 'unplugin-icons/vite'
 
+/*
+ * 应用版本号的唯一前端来源。
+ *
+ * 为什么在构建期注入而不是运行时调 `getVersion()`：
+ * - 桌面端 `getVersion()` 是异步的，界面里"关于"卡片就得处理 loading 态，为一个字符串不值；
+ * - Web 预览下根本没有 Tauri API，还得再写一条降级分支。
+ * 构建期注入对两端一视同仁，且 `package.json` 是版本号的事实源 ——
+ * 以前这里是硬编码的 `0.1.0`，升版本时最容易漏掉它。
+ */
+const appVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+
 // https://vite.dev/config/
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
   plugins: [
     vue(),
     /*

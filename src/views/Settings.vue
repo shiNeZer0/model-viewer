@@ -174,7 +174,7 @@
       <el-card shadow="never" class="settings__card">
         <template #header><span>关于</span></template>
         <el-descriptions :column="1" size="small" border>
-          <el-descriptions-item label="应用版本">0.1.0</el-descriptions-item>
+          <el-descriptions-item label="应用版本">{{ appVersion }}</el-descriptions-item>
           <el-descriptions-item label="运行环境">
             {{ capabilities.runtimeLabel }}（持久化后端：{{ capabilities.persistence }}）
           </el-descriptions-item>
@@ -214,6 +214,13 @@ const router = useRouter()
 const display = useDisplayStore()
 const settings = useSettingsStore()
 const theme = useThemeStore()
+
+/**
+ * 应用版本：由 vite 在构建期从 package.json 注入（见 vite.config.js 的 define）。
+ * 这里不做运行时 getVersion()，因为它在 Web 预览下不可用、且是异步的，
+ * 为一个显示用字符串引入 loading 态不值得。
+ */
+const appVersion = __APP_VERSION__
 
 const grants = ref([])
 const busy = ref(false)
