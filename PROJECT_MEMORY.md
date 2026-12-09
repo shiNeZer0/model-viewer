@@ -669,6 +669,32 @@ assets/hdr/
 【验证】`pnpm test` **552/552（48 文件，基线 524/45）**、`diagnose-sfc.cjs` 15/15、`pnpm build` 成功；未跑 cargo test（零 Rust 改动）。
 
 【真机待验（§47.5）】超阈值弹框文案；**取消后当前模型与贴图不变**（§47.2 那个缺陷的验收点）；继续打开正常；阈值调到 4096 后不再弹、库内非法值回落 200。
+- [2026-12-09 15:44] [工作记录] 缺失外部资源一步重试落地（§48）：零 Rust 改动、必须重载、结果三态 — model-viewer 落地「缺失外部资源一步重试」（设计文档 §48，提交 `b9b3a2a` 功能 + `aa071b5` 文档 + `40fc726` 记忆，**已推送**，远端 origin/main = 40fc726）。
+
+【做了什么】
+- 新增纯函数 `src/core/missingResources.js`：`RETRY_GRANT_MODE`、`canRetryMissingResources`（四个条件）、`describeRetryOutcome`（三态）、`describeGrantRefusal`（错误码 → 可操作建议）。
+- `platform/index.js` 新增 `grantModelDirectory(filePath)`：复用现有 `allow_asset_paths([path], 'parent-recursive')`，把失败翻译成带 code 的结果。
+- `useModelOpen.retryMissingResources()`：补授权 → `openModelAtPath` → `openFromSources`（完整重载）→ 按剩余缺失数给三态提示。
+- `ModelInfoPanel`：缺失资源 alert 内加「授权所在目录并重试」按钮，**只发 `retry-missing` 事件**；Web 端不给按钮、改为提示"一次全选"。
+- `Viewer.vue`：`retryingMissing` 状态 + 事件处理。
+
+【五条可复用判据】
+1. **"能力已有、缺的只是界面入口"时不要新增后端命令**：`allow_asset_paths(path,'parent-recursive')` 本身就是"授权父目录整棵树"。这次刻意零 Rust 改动。判断方法：先读后端已有命令的语义，确认"多授权一个目录"是否已覆盖，再决定要不要写新命令。
+2. **重试时不要跟随用户的旧设置**：用户当初可能特意选了「仅文件本身」，而重试的目的**就是**把目录补上 —— 跟着 `settings.grantMode` 走等于什么都没做。把"重试专用口径"做成显式常量并单测锁定。
+3. **补权限 ≠ 修好界面**：缺失清单是 loader **加载过程中**收集的，已上屏模型的材质早已按"缺贴图"降级。只有重走一遍加载才能恢复。**只补授权不重载，用户会以为按钮没用**（且没有任何报错）。
+4. **"成功"要拆成两态**：授权成功但仍有缺失 → 说明资源不在该目录下，应给 warning 并提示检查引用路径；把它当 success 会让用户以为修好了、不再排查。三态 `success / warning / error` 比 bool 有用得多。
+5. **拒绝原因必须可操作**：受保护目录 → "把模型连同贴图移到子目录"；达上限 → "到设置页撤销部分授权"；Web 端 → "一次全选模型与贴图"。只说"授权失败"等于把排查成本推回给用户。
+
+【测试与反向验证】`missingResources.test.js` 15 例（含"RETRY_GRANT_MODE 不得跟随旧口径"、"授权成功但仍有缺失不能误报成功"、未知错误码回落）；`useModelOpen.wiring.test.js` 加 6 例源码扫描守卫，其中两条关键断言：
+- 补授权失败时**不**继续重开（不能拿没权限的路径硬 load）；
+- 必须 `await openFromSources(...)`（只补权限不重载 → 守卫变红）。
+**反向验证**：临时改成"只补权限不重载" → 精确变红 1 例，还原复绿。
+
+【一个写守卫测试的坑】断言"某调用出现在某调用之后"时，`CODE.search()` 找到的是**全文件首次出现**，而 `openFromSources` 在文件前部（`openPath` 等处）也用到过 —— 必须先 `slice` 出目标任务函数体再在里面 search，否则断言位置完全错乱（本次第一次跑就因此假失败）。
+
+【验证】`pnpm test` **573/573（49 文件，基线 552/48）**、`diagnose-sfc.cjs` 15/15（Viewer 绑定 96→99）、`pnpm build` 成功；未跑 cargo test（零 Rust 改动，本项刻意未新增命令）。
+
+【真机待验（§48.4）】授权模式=仅文件本身打开带 MTL/贴图的 OBJ 应出现按钮 → 点后贴图出现且提示"已全部加载"；贴图移到目录外再点应给 warning 而非 success；受保护目录应给"移到子目录"建议。
 
 ## 经验教训 Lessons Learned
 
@@ -1231,6 +1257,34 @@ currentHandle = 新句柄; 旧句柄.release()
 【6｜断言含数字文案时要用足够长的上下文】本轮两次踩到子串包含：`expect(msg).not.toContain('0 MB')` 被 `300.0 MB` 命中；改成 `'0 MB 的提醒阈值'` 又被 `200 MB 的提醒阈值` 命中（"200"末尾就是"0"）。**做法**：断言包含完整的语义短语（`超过 200 MB 的提醒阈值`）而不是裸数字片段。
 
 【适用范围】任何持有资源句柄的异步编排（打开文件、上传、订阅、连接池、缓存切换）；`[4][5]` 适用于无 WebGL/DOM 的纯 Node 测试环境里验证编排逻辑。
+- [2026-12-09 15:45] [经验教训] 源码扫描守卫：断言位置要限定在函数体内，并用反向验证确认不是空转 — 写"源码扫描守卫测试"（用正则断言源码结构，代替无法实例化的模块测试）时，本轮又踩到并解决的两类问题，补进本项目已验证的手法：
+
+【1｜断言"某调用在某调用之后"必须限定在目标任务函数体内】
+`CODE.search(/openFromSources\(/)` 找的是**全文件首次出现**。而 `openFromSources` 在文件前部的 `openPath`、`openViaDialog` 里也用过，于是"重开之后必须调用 openFromSources"这条断言拿到的是前一个位置，位置比较完全错乱，报出 `expected 5213 to be greater than 6588` 这种看似矛盾的结果。
+**做法**：
+```js
+const body = CODE.slice(
+  indexOfOrFail(/async function retryMissingResources/),   // 起点
+  indexOfOrFail(/function fitView/),                        // 结束（下一个函数）
+)
+const a = body.search(/openModelAtPath\(model\.filePath\)/)
+const b = body.search(/await openFromSources\(/)
+expect(b).toBeGreaterThan(a)
+```
+**识别信号**：位置断言的结果与肉眼读代码的结论相反 —— 八成是 search 跨出了函数边界。
+
+【2｜守卫要能抓住"看起来做了、其实没做"的坏实现】
+本轮守卫真正锁住的两条，都不是"有没有调用"，而是**调用关系与分支归属**：
+- 补授权失败时**不**继续重开（不能拿没权限的路径硬 load）→ 断言 `if (!result.granted) { ... return { granted: false } }` 这个块的存在；
+- 必须真正重载（只补权限不重载 → 界面不会变好）→ 断言 `await openFromSources(...)` 的位置在 `openModelAtPath` **之后**。
+**反向验证**：临时把实现改成"只补权限不重载"，确认**精确的那 1 条**变红，再还原复绿。不做反向验证的守卫有相当概率是空转（正则没匹配到任何东西、断言照样通过）。
+
+【3｜"面板不得内联编排细节"可以用 not.toContain 断言】
+`expect(PANEL_SOURCE).not.toContain('grantModelDirectory')` / `not.toContain('openModelAtPath')` —— 用来防止以后有人图省事把授权与加载链路复制进组件，与 composable 里的那份分叉。这类"否定式结构断言"成本极低，但能长期防止架构漂移。
+
+【4｜这条守卫测试的文件依赖】`useModelOpen.wiring.test.js` 同时读取 `useModelOpen.js` 与 `ModelInfoPanel.vue` 的源码（`readFileSync` + `fileURLToPath(new URL(...))`）。跨文件断言"面板只发事件"时必须把两个文件都读进来，否则只能验证一半。
+
+【适用范围】vitest 为 node 环境、目标模块依赖 WebGL/DOM/Element Plus 而无法实例化时的编排逻辑验证（本项目 `ViewerEngine.wiring.test.js` 是同一套手法的先例）。
 
 ## 行动指南 Action Guide
 
@@ -1348,27 +1402,27 @@ currentHandle = 新句柄; 旧句柄.release()
 【复用要点】① 见到 `grantWrite(<workspace>)` / `SetNamedSecurityInfoW failed` 先想到**目录权限**，别去折腾 registry 或代理；② 脚本必须不受限运行，且**一次调用**即完成诊断+修复，不要拆成两次；③ 本项目的 `-Out` 不要放在技能资源目录（技能卸载即删）。
 
 【同类经验（本会话已确认）】vitest / vite / cargo 拉新依赖 / `pnpm tauri build` / `git push` 在受限沙箱下都需 `sandbox_permissions: danger-full-access`：vitest 与 vite 是子进程命名管道限制（`spawn EPERM`），git push 是 ssh 经 `sh.exe` 包装（`couldn't create signal pipe`）。纯本地 git 命令与 `node scripts/diagnose-sfc.cjs` 不需要放宽。
-- [2026-12-09 15:26] [行动指南] model-viewer 待办（远端 cb661a1）：A 组+B1 大文件确认已完成；剩授权目录重试等 3 项 + 性能基准仍空白 — model-viewer 收尾待办（截至 2026-12-09，远端 cb661a1）。**A 组与 B1 均已完成，只剩下面这些。**
+- [2026-12-09 15:26] [行动指南] model-viewer 待办（远端 40fc726）：A 组 + B1 大文件确认 + B2 一步重试已完成；剩 2 项低价值缺口 + 性能基准仍空白 — model-viewer 收尾待办（截至 2026-12-09，远端 40fc726）。**A 组、B1、B2 均已完成，只剩下面这些。**
 
 【已完成（不要再做）】
-- A1 ✅ `ModelInfoPanel` / `DisplayPanel` 补齐 `max-height: calc(100vh - 130px)` + `> * { flex-shrink: 0 }`（四个面板全部对齐，§46.1）。
-- A2 ✅ 文档漂移 5 处已修（§45.6 改已解决、§31.4 改写、安装包名/体积 4 处、README 功能清单、删 `public/favicon.svg`）。
-- A3 ✅ 设计文档 §46（本轮记录 + 46.6 未做清单）。
-- **B1 ✅ 超大文件事前确认已落地**（§47，提交 `5b86240`）：`src/core/fileSizeGuard.js` 纯函数 + `perf.warnFileSizeMB`（默认 200 MB，范围 1~4096，不可关闭只能调大）+ 设置页「大文件提醒阈值」；确认发生在 `beginLoading` 之前。**顺带修掉既有缺陷**：`openFromSources` 先换手 `currentHandle` 再 `await openSource`，取消时会把旧句柄 dispose 掉 → Web 端当前模型贴图当场失效；现改为 `openSource` 返回 boolean，取消分支只释放新句柄。
+- A1 ✅ 两面板补 `max-height` + `> * { flex-shrink: 0 }`（四面板全对齐，§46.1）。
+- A2 ✅ 文档漂移 5 处已修；A3 ✅ 设计文档 §46。
+- **B1 ✅ 超大文件事前确认**（§47，`5b86240`）：`core/fileSizeGuard.js` + `perf.warnFileSizeMB`（默认 200 MB，1~4096，不可关闭只能调大）+ 设置页阈值项；确认在 `beginLoading` 之前。顺带修掉 `openFromSources` 先换手导致"取消打开大文件把当前模型贴图弄花"的既有缺陷。
+- **B2 ✅ 缺失外部资源一步重试**（§48，`b9b3a2a`）：`core/missingResources.js` + `platform.grantModelDirectory()`（复用 `allow_asset_paths` 的 parent-recursive，**未新增 Rust 命令**）+ `useModelOpen.retryMissingResources()` + `ModelInfoPanel` 的「授权所在目录并重试」按钮。关键取舍：重试固定用 parent-recursive（不跟随用户设置）、必须重新加载而非只补权限、结果分 success/warning/error 三态。
 
-【B｜剩余功能缺口，仍需用户逐个拍板】
-1. **「授权该目录…」一步重试**（§8 #3）：`ModelInfoPanel` 的 missingResources 只列清单，无重试按钮；platform 层也无对外重授权入口。**下一项最值得做。**
-2. FBX/OBJ/PLY/3MF 字节级进度（§20.2 第 3 条，低价值；目前只有 STL 与 glTF 接 `onFileProgress`）。
-3. `scan_supported_files`（拖入目录展开，§5.3 Phase 6 可选，低价值，可正式标"不做"）。
+【B｜剩余功能缺口，仍需用户拍板】
+1. FBX/OBJ/PLY/3MF 字节级进度（§20.2 第 3 条，低价值；目前只有 STL 与 glTF 接 `onFileProgress`）。
+2. `scan_supported_files`（拖入目录展开，§5.3 Phase 6 可选，低价值，可正式标"不做"）。
 
 【C｜只能真机做】
 - **§29.4 性能基准数字仍完全空白**（10 万 / 40 万面 FPS + 性能快照文本）。素材：`benchmark-models/large-100352.stl`、`large-399618.stl`；流程见 §29.1。现多了阴影+GTAO 固定开销，比当初更需要这组数字。
-- 矮窗口（800×600 或更小）下模型信息页/显示页能否滚到最后一行（§46.5）。
-- 大文件确认的 4 条验收（§47.5）：超阈值弹框文案、**取消后当前模型与贴图不变**、继续打开正常、阈值调到 4096 后不再弹且库内非法值回落 200。
-- §45.5 内置全景 `tauri.localhost` 下 `/hdr/*.hdr` 能否真取到；§45.8 竞态修复后连切两张是否稳；84d89b3 动画时间轴修复是否生效。
+- §46.5 矮窗口下模型信息页/显示页能否滚到最后一行。
+- §47.5 大文件确认 4 条（弹框文案、**取消后当前模型与贴图不变**、继续打开正常、阈值 4096 后不再弹且库内非法值回落 200）。
+- §48.4 一步重试 4 条（授权模式=仅文件本身打开带 MTL/贴图的 OBJ 应出现按钮 → 点后贴图出现；贴图移到目录外应给 warning 而非 success；受保护目录给"移到子目录"建议）。
+- §45.5 内置全景 `tauri.localhost` 下 `/hdr/*.hdr` 能否取到；§45.8 竞态修复后连切是否稳；84d89b3 动画时间轴修复是否生效。
 - productName 改名副作用：旧 `%LOCALAPPDATA%\三维模型查看器\` 下次装包后残留，需手动卸载一次。
 
-【D｜工作区】干净（仅 `threejs-reference/` 24 文件参考包仍 untracked，是否入库未定）。main 与 origin/main 一致（cb661a1）。
+【D｜工作区】干净（仅 `threejs-reference/` 24 文件参考包仍 untracked，是否入库未定）。main 与 origin/main 一致（40fc726）。
 
 ## 备注 Notes
 
