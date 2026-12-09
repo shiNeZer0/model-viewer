@@ -773,6 +773,29 @@ assets/hdr/
 【验证】`pnpm test` 577/577（49 文件）、`diagnose-sfc.cjs` 15/15、`pnpm build` 成功；零代码改动（本轮纯文档回填 + 记忆）。
 
 【同步更新】§36.6 第 1 条划掉并指向 §29.4.1；§37.6 第 3 条标注"部分完成，GTAO/泛光/景深开销未测到"；§44 的"仍是空白的一项"改为已回填；§46.6 第 5 行标 ✅；README「收尾状态」改成"只剩装包验收"，并写明 81 / 74.7 两个数值。
+- [2026-12-09 16:25] [工作记录] GTAO 未生效的根因已证实：库内 gtao enabled=false（2026-11-26 手动关闭），非 bug — 用户问"GTAO 是否真的在跑如何判断"，查了持久化库得到**确定答案**（不是猜测）：
+
+【根因：GTAO 被用户手动关过，状态被正确持久化】
+`~/.model-viewer/app/app.db` 的 `viewer_settings['postfx.channels']`（**updated_at = 2026-11-26 03:46:37**）实测内容：
+```
+outline     enabled=true   {"edgeStrength":4,"edgeThickness":1.5,"edgeGlow":0}
+gtao        enabled=false  {"radius":0.35,"intensity":1}     ← 关了
+bloom       enabled=true   {"strength":0.3,"radius":1,"threshold":1}
+dof         enabled=false
+grade       enabled=true
+saturation  enabled=true   {"saturation":1}
+```
+**结论：GTAO 没在跑是"用户设置被正确记住"的正常结果，不是 bug。** 首份快照 `效果通道=调色` 与库内 `gtao enabled=false` 完全吻合。此前 §29.4.3 里"可能是历史持久化关过"的推测，现已证实就是该原因。
+
+【留下的一个未解释矛盾（不要当成已解决）】
+库里 `bloom enabled=true` 且 `strength=0.3 > 0`（按 `isIdentity: !(strength > 0)` 不该被判恒等），但 12-09 首份快照的 `效果通道` 里**也没有泛光**。可能原因：库时间戳停在 11-26，而 12-09 那次会话若在 UI 里动过开关，内存与库会不同步（**库只在变更时写入**）。**未核实，属待确认项。**
+
+【给用户的判断方法（两步，都用现成快照字段）】
+1. **`生效 pass` 里有没有 `mv-postfx-gtao`** —— 这是实际执行的 pass 列表（`composer.passes` 中 `enabled !== false` 的项）；
+2. **`效果通道` 里有没有「环境光遮蔽」** —— 语义层，只有 `enabled === true` **且** `identity === false` 才出现；GTAO 的恒等判据是 `intensity > 0`（`postfx/gtao.js:67`）。
+判读表：①`生效 pass` 有 gtao + `效果通道` 有环境光遮蔽 → 真的在出效果；②`生效 pass` 有但 `效果通道` 无 → intensity=0 等于没效果（实际会被恒等判定连带关掉 pass，理论上不出现）；③两者都无 → 没跑（开关关了 / 低性能模式压制了 heavy 通道）。
+
+【采集时的去歧义做法】打开 GTAO 与泛光后，**先动一下各自的滑杆**（如 0.35→0.36→0.35）触发一次持久化，确保内存状态与库一致，再采快照。这样 `效果通道` 里若出现两者，即可确定为"确实在跑"。
 
 ## 经验教训 Lessons Learned
 
@@ -1399,6 +1422,36 @@ expect(b).toBeGreaterThan(a)
 【4｜采集前先确认"要测的通道真的在跑"】本例 `效果通道=调色`，而 `defaultEnabled: true` 的 GTAO **没出现在生效 pass 里**。如果没核对就直接回填，会把"没开 GTAO 的帧率"当成"GTAO 默认开时的帧率"写进基准 —— 而这恰恰是设计文档里最关心的那笔固定开销。**做法**：回填前把「生效 pass / 效果通道」与"以为开着的配置"逐项对一遍，不一致就标为待确认，不要沉默地当成正常。
 
 【适用范围】任何浏览器渲染（three.js / WebGL / Canvas）的性能基准；`[1][2]` 也适用于 vsync 钳制的原生游戏循环与 Electron/Tauri 桌面壳。
+- [2026-12-09 16:25] [经验教训] 判断渲染特性是否生效：先查持久化库定性，"没生效"要分成用户关了/判恒等/真缺陷三类 — 判断"某个后处理/渲染特性到底有没有生效"时，本项目已验证的判据与取证路径（GTAO 那次）：
+
+【1｜优先查持久化库，比读代码推测快且确定】
+`~/.model-viewer/app/app.db` 是 SQLite，可用 Node 内置 `node:sqlite` 只读打开（Node 22 已有，无需装依赖）：
+```js
+const { DatabaseSync } = require('node:sqlite');
+const db = new DatabaseSync(path, { readOnly: true });
+const rows = db.prepare('SELECT key, value, updated_at FROM viewer_settings').all();
+```
+关键表：`viewer_settings`（KV，值为 JSON 字符串，**注意要二次 `JSON.parse`**）、`recent_files`、`granted_dirs`；`lighting.state` 与 `postfx.channels` 都在 `viewer_settings` 里。
+**这次一行就定了性**：`gtao enabled=false`，省掉了在所有源码里猜"为什么没跑"。
+
+【2｜"没生效"要先分三类，别直接当 bug】
+- **A 用户关了**（持久化里 enabled=false）→ 正常，不是 bug；
+- **B 开着但被判恒等**（`isIdentity` 返回 true，如 intensity/strength = 0）→ 正常，管线主动跳过；
+- **C 开着也不恒等却没跑** → 才是真缺陷。
+本项目的身份判据都写在通道定义里（`postfx/*.js` 的 `isIdentity`），gtao/bloom 都是 `!(settings.X > 0)` 形式。
+
+【3｜用快照两个字段交叉判断，不要只看一个】
+- `生效 pass`（来自 `composer.passes` 过滤 `enabled !== false`）= **实际执行**；
+- `效果通道`（来自 `describeChannels` 过滤 `enabled && !identity`）= **实际出效果**。
+两者都出现才是"真的在跑"。只看 `生效 pass` 会把"强度为 0、白跑一趟"误判成生效。
+
+【4｜持久化只在"变更时写入"，所以库时间戳可能落后于当前会话】
+本项目 `postfx.channels` 的 `updated_at` 停在 `2026-11-26`，而快照采于 `12-09`。**内存状态与库可能不一致**，查库只能说明"上次保存的状态"。要去歧义：让用户**先动一下对应滑杆**触发一次写入，再采数据。
+
+【5｜一次误导性的"库与快照矛盾"要如实保留为待确认】
+本次库里 `bloom enabled=true strength=0.3`（不该被判恒等）却也没出现在快照 `效果通道` 里。按 [4] 的机制这可以解释（库落后），但**未核实**，因此记为待确认，不写成"已查明"。**不要把"能自圆其说的解释"当成"已验证的结论"。**
+
+【适用范围】本项目所有"某功能是否真的在跑"的排查；`[1]` 的 node:sqlite 只读查库手法适用于任何 SQLite 状态文件；`[2][3]` 适用于任何可插拔渲染通道/中间件式的特性开关判定。
 
 ## 行动指南 Action Guide
 
@@ -1516,33 +1569,29 @@ expect(b).toBeGreaterThan(a)
 【复用要点】① 见到 `grantWrite(<workspace>)` / `SetNamedSecurityInfoW failed` 先想到**目录权限**，别去折腾 registry 或代理；② 脚本必须不受限运行，且**一次调用**即完成诊断+修复，不要拆成两次；③ 本项目的 `-Out` 不要放在技能资源目录（技能卸载即删）。
 
 【同类经验（本会话已确认）】vitest / vite / cargo 拉新依赖 / `pnpm tauri build` / `git push` 在受限沙箱下都需 `sandbox_permissions: danger-full-access`：vitest 与 vite 是子进程命名管道限制（`spawn EPERM`），git push 是 ssh 经 `sh.exe` 包装（`couldn't create signal pipe`）。纯本地 git 命令与 `node scripts/diagnose-sfc.cjs` 不需要放宽。
-- [2026-12-09 15:26] [行动指南] model-viewer 最终状态（远端 aec991b）：装包验收已核实三项、仅单实例转交无证据待验 1 分钟 — model-viewer 收尾定案（2026-12-09，远端 **aec991b**）。**代码侧无待办**；装包验收已按本机证据核实，**只剩 1 项需 1 分钟专验**。
+- [2026-12-09 15:26] [行动指南] model-viewer 收官（远端 45ba27a）：M6 完成；GTAO 缺席根因已证实为持久化关闭，仅剩一组可选性能数字 — model-viewer**全部完成**（2026-12-09，远端 **45ba27a**）。**代码侧无待办，装包验收四项全过，M6 七项收官。**
 
 【已完整收口，不要重做】
 - A1 ✅ 四个侧栏面板布局对齐（`max-height` + `> * { flex-shrink: 0 }`，§46.1）
 - A2 ✅ 文档漂移 5 处已修；A3 ✅ §46 记录
-- B1 ✅ 超大文件事前确认（§47，`5b86240`）：`core/fileSizeGuard.js` + `perf.warnFileSizeMB`（默认 200 MB，1~4096，不可关闭只能调大）+ 设置页阈值；确认在 `beginLoading` 之前；顺带修掉"取消打开大文件把当前模型贴图弄花"
-- B2 ✅ 缺失资源一步重试（§48，`b9b3a2a`）：零 Rust 改动，复用 `allow_asset_paths` 的 parent-recursive；必须重载、结果三态
+- B1 ✅ 超大文件事前确认（§47，`5b86240`）：`core/fileSizeGuard.js` + `perf.warnFileSizeMB`（默认 200 MB，1~4096，不可关闭只能调大）；顺带修掉"取消打开大文件把当前模型贴图弄花"
+- B2 ✅ 缺失资源一步重试（§48，`b9b3a2a`）：零 Rust 改动；必须重载、结果三态
 - ✅ 性能快照三处采集缺陷已修（§49，`927eee4`）：`info.autoReset`、passLabels、describeShadow
-- ✅ **性能基准已回填**（§29.4.1，`33ed779`）：10 万面 **81 fps** / 40 万面 **74.7 fps**，均超 §9 目标。**判据必须用累计帧差，快照 `FPS` 字段被 vsync 钳在 75**
+- ✅ 性能基准已回填（§29.4.1，`33ed779`）：10 万面 **81 fps** / 40 万面 **74.7 fps**，均超 §9 目标。**判据必须用累计帧差；快照 `FPS` 字段被 vsync 钳在 75**
+- ✅ **装包验收四项全过**（§29.4.4，`fccd89a`）：① 已安装 → **`D:\Programs\ModelViewer`**；② 7 种扩展名 ProgID 统一「三维模型文件」；③ 关联启动 `startup_model_path` 命中 18 次；④ 单实例转交（用户实测 + 日志 `检测到重复启动` 命中 5 次）
 
-【❌ 决定不做（用户 2026-12-09 明确，已在各原出处标注，不要重做）】
+【❌ 决定不做（用户 2026-12-09 明确，已在各原出处标注）】
 1. FBX/OBJ/PLY/3MF 字节级进度（若捡：`formatLoaders.js` 四 loader 透传 `onProgress`，接口已存在于 `ModelLoader.loadModel` 的 `onFileProgress`）
 2. `scan_supported_files`（拖入目录展开，与「一次只开一个模型」冲突）
 
-【装包验收（§29.4.4）—— 靠本机证据核实，非采信口头说法】
-| 项 | 结论 | 依据 |
-|---|---|---|
-| 已安装 | ✅ | `HKCU\...\Uninstall` 有 ModelViewer 0.1.0 → **`D:\Programs\ModelViewer`**（用户安装时改过路径，不是默认的 `%LOCALAPPDATA%`）；exe 25.62 MB / 2026-10-14 11:39:16，与 InstallDate=20261014 吻合 |
-| 7 种扩展名关联 | ✅ | `HKCU\Software\Classes` 下 .glb/.gltf/.stl/.fbx/.obj/.ply/.3mf 的 ProgID 统一为「三维模型文件」，打开命令指向已安装 exe |
-| 关联启动链路 | ✅ | `app.log` 中 `startup_model_path` 带模型参数命中 **18 次**，最早 2026-10-26，跨 6 个目录（含中文路径/不同盘符） |
-| **单实例转交** | ⚠️ **无证据** | `app.log` 中「检测到重复启动」（`lib.rs:53`）**命中 0 次**。已排除装旧版：从 exe 二进制检出 `检测到重复启动`/`转发待打开文件失败`/`startup_model_path`/`open-model-path` 四个字符串 |
+【🟡 唯一还缺的东西：一组性能数字（不影响交付）】
+§37.6/§29.4.3 关心的"GTAO + 泛光/景深的固定开销"**仍未测到**。**GTAO 缺席的根因已查实**：`viewer_settings['postfx.channels']`（`updated_at 2026-11-26`）里 `gtao enabled=false` —— 用户手动关过并被记住，**不是 bug**。
+**要补这组数字的正确做法**：打开 GTAO + 泛光 → **先动一下各自滑杆**（如 0.35→0.36→0.35）触发持久化，保证内存与库一致 → 再采快照。判读看两处：`生效 pass` 应含 `mv-postfx-gtao`，`效果通道` 应含「环境光遮蔽」。
+**一个未解释的矛盾（待确认，勿当已解决）**：库里 `bloom enabled=true strength=0.3`，但 12-09 首份快照 `效果通道` 里也没有泛光；库只存"上次保存的状态"（时间戳停在 11-26），可能与当次会话不同步。
 
-【唯一剩的待验步骤（§29.4.5，约 1 分钟）】用 `D:\Programs\ModelViewer\model-viewer.exe` 打开一个模型 → **保持窗口开着**再双击另一个模型 → 期望不出现第二个窗口、原窗口置前并切换模型；随后日志应出现 `检测到重复启动` 一行。若出现两个窗口则 §27 存在缺陷。**注意："从未被走到" ≠ "功能失败"，两者不要混写。**
+【环境与仓库】`threejs-reference/`（24 文件参考包）仍 untracked —— 唯一未决事项。main 与 origin/main 一致（45ba27a）。验证基线：vitest **577/577（49 文件）**、cargo 48/48、diagnose-sfc 15/15、build 成功。
 
-【仍无数字的两项（低优先）】§29.4.3：① GTAO 虽 `defaultEnabled: true` 但首份快照里未出现在生效 pass（可能是历史持久化关过，需确认开关为开后重采）；② 泛光/景深未开，§37.6 关心的那笔固定开销仍未测到。
-
-【环境与仓库】`threejs-reference/`（24 文件参考包）仍 untracked。main 与 origin/main 一致（aec991b）。验证基线：vitest **577/577（49 文件）**、cargo 48/48、diagnose-sfc 15/15、build 成功。
+【协作经验】首次查装包验收时单实例分支日志 0 次命中，据实记为"从未被走到"而非"失败"，请用户补做后通过。**"没验证过"与"验证失败"必须分开汇报。**
 
 ## 备注 Notes
 
