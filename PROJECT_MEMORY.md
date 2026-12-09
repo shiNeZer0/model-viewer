@@ -853,6 +853,25 @@ A3 §45.5 里**永远没有确认记录**的三条：8 张全景图的**观感**
 【给用户建议的优先顺序】① A1 的大文件确认 + 一步重试（新写且动了资源生命周期，最可能藏问题）；② A2（可顺带解决 B）；③ A1 矮窗口 + A3（低优先）。
 
 【未做的部分】我没有动文档去标注 C 类，只是提问"要不要先扫一遍 C 类把它们标注掉"。**该动作待用户决定。**
+- [2026-12-09 16:41] [工作记录] "先提交并推送"实际只推了 1 个提交（afaeb24）：其余 3 个提交此前已在远端，已如实告知 — 用户要求"先提交并推送"，实际执行结果：**只提交并推送了 1 个提交**，因为其余内容早已在远端。
+
+【执行前的核对结论（这是本轮最值得记的事实）】
+`git status --porcelain -uno` 显示工作区**只有 `PROJECT_MEMORY.md` 一处改动**（+53 −21）。此前那三个提交已经推送过了：
+- `f0c1dbf` docs: 逐条核查并标注全部「仍需人工确认」条目
+- `f79b067` docs: 状态库显示 GTAO 现已开启（08:28:59）
+- `400c670` chore(memory): 10 条待确认的分档核查结论
+所以"先提交并推送"**没有产生三个提交，只产生了一个**。如实告知用户，不制造"我推了三笔"的错觉。
+
+【实际提交】
+`afaeb24` `chore(memory):` 同步项目记忆（待确认条目分档核查的纪律）—— `PROJECT_MEMORY.md`，+53 −21。
+按仓库惯例，受控记忆文件**单独提交**（前例 `400c670`、`b972be4`、`5cf1ad5`）。
+
+【推送与核对】
+`400c670..afaeb24  main -> main`；`git rev-parse HEAD` 与 `git ls-remote origin refs/heads/main` 双向都是 **`afaeb2494aac88d173a6ec9619508c37b33c033e`**；`git status -sb` 为 `main...origin/main`，无 ahead/behind；工作区干净（仅 `threejs-reference/` 保持 untracked，是否入库仍待用户决定）。
+
+【提交后复验】`pnpm test` **577/577（49 文件）**、`scripts/diagnose-sfc.cjs` **15/15**。
+
+【环境】会话策略已是 danger-full-access，`git push` 直接成功、**不需要也不应请求 sandbox 升级**；预设 `GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20'` 避免 SSH 交互卡住。长中文提交信息走 `git commit -F <文件>`（消息文件放 `.git/` 下、提交后已删除），避开 PowerShell 下 `-m` 的引号解析坑。
 
 ## 经验教训 Lessons Learned
 
@@ -1587,6 +1606,33 @@ for($i=$ln-1; $i -ge 0; $i--){ if($c[$i] -match '^#{2,3} '){ ...; break } }
 每条形原文里都写了"（2026-12-09 核）：<依据>"，如"日志里从未打开过 .obj（14×glb / 11×stl / 2×fbx）"、"`display.showLightGizmos` 从未被持久化 ⇒ 该开关从未开过"。**没有依据的标注等于又一条需要被核查的断言。**
 
 【适用范围】任何长期项目里"历史遗留的待确认清单"的批量清理；`[3]` 的时间戳对齐手法适用于所有同时有运行日志与状态库的应用。
+- [2026-12-09 16:41] [经验教训] "提交并推送"先核对工作区再动手，如实报告实际推了几个提交；推送后必须双向哈希核对 — 用户说"提交并推送"时，**先核对再动手**，并如实报告"实际推了几个"，不要按用户话语的数量暗示去凑提交数量。
+
+【1｜先看工作区，再决定有几件事要做】
+```powershell
+git status --porcelain -uno    # 只看已跟踪文件的改动
+git status -sb                 # 看是否 already up to date / 有无 ahead
+git log --oneline -5           # 确认哪些内容其实已经提交过
+```
+本轮用户在连续几轮里都已让我"提交并推送"过，所以当他说"先提交并推送"时，**只有 `PROJECT_MEMORY.md`（memoir 收尾写入）还是脏的**，其余三个提交早已在远端。若不核对就直接做，很容易把"再推一次"理解成"又有三笔要推"，然后在汇报里暗示推了三笔 —— 那是虚假陈述。
+
+【2｜"受控文件单独提交"是仓库既定惯例，别顺手合并】
+`PROJECT_MEMORY.md` 在本仓库历来单独一个 `chore(memory):` 提交（前例 `400c670`、`b972be4`、`5cf1ad5`）。理由：它由 memoir 自动写入、与代码/文档的回滚面完全不同，混进功能提交会让 `git revert` 变得不可控。
+
+【3｜推送后必须做双向哈希核对，不能只看 push 输出】
+```powershell
+git rev-parse HEAD
+git ls-remote origin refs/heads/main   # 两者必须完全一致
+git status -sb                         # 应为 main...origin/main，无 ahead/behind
+```
+push 打印成功不等于远端真的收到（尤其网络瞬断时）。本轮两个哈希完全一致、状态行无领先/落后，才算完成。
+
+【4｜环境约束（本项目已验证）】
+- 会话策略为 danger-full-access 时 `git push` 直接成功，**不需要也不应请求 sandbox 升级**（若审批策略为 never，这类请求会被自动拒绝）；
+- 预设 `GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20'` 避免 SSH 交互挂住；
+- 长中文提交信息用 `git commit -F <文件>`，消息文件放 `.git/` 下（不进工作区）、提交后删除 —— 规避 PowerShell 下 `-m` 把引号内容解析成 pathspec 的坑。
+
+【适用范围】所有"提交并推送"请求，尤其是**同一会话内已经被授权推过多次**的场景：此时最容易把"再推一次"误读成"又有新内容要推"。
 
 ## 行动指南 Action Guide
 
@@ -1704,7 +1750,7 @@ for($i=$ln-1; $i -ge 0; $i--){ if($c[$i] -match '^#{2,3} '){ ...; break } }
 【复用要点】① 见到 `grantWrite(<workspace>)` / `SetNamedSecurityInfoW failed` 先想到**目录权限**，别去折腾 registry 或代理；② 脚本必须不受限运行，且**一次调用**即完成诊断+修复，不要拆成两次；③ 本项目的 `-Out` 不要放在技能资源目录（技能卸载即删）。
 
 【同类经验（本会话已确认）】vitest / vite / cargo 拉新依赖 / `pnpm tauri build` / `git push` 在受限沙箱下都需 `sandbox_permissions: danger-full-access`：vitest 与 vite 是子进程命名管道限制（`spawn EPERM`），git push 是 ssh 经 `sh.exe` 包装（`couldn't create signal pipe`）。纯本地 git 命令与 `node scripts/diagnose-sfc.cjs` 不需要放宽。
-- [2026-12-09 15:26] [行动指南] model-viewer 收官（远端 400c670）：10 条待确认已分档（8 过/2 部分/4 未验），GTAO 现已开启，剩 4 条可选补验 — model-viewer**代码侧全部完成**（2026-12-09，远端 **400c670**）。M6 七项收官，装包验收四项全过，全部 10 条「仍需人工确认」**已逐条核查分档**。
+- [2026-12-09 15:26] [行动指南] model-viewer 收官（远端 afaeb24）：全部完成，仅剩 GTAO+泛光帧率一组数字与 4 条可选补验 — model-viewer**代码侧全部完成**（2026-12-09，远端 **afaeb24**）。M6 七项收官，装包验收四项全过，10 条「仍需人工确认」已分档标注。
 
 【已完整收口，不要重做】
 - A1 ✅ 四侧栏面板布局对齐（§46.1）；A2 ✅ 文档漂移 5 处；A3 ✅ §46
@@ -1714,30 +1760,28 @@ for($i=$ln-1; $i -ge 0; $i--){ if($c[$i] -match '^#{2,3} '){ ...; break } }
 - ✅ 性能基准已回填（§29.4.1，`33ed779`）：10 万面 **81 fps** / 40 万面 **74.7 fps**。**判据必须用累计帧差，`FPS` 字段被 vsync 钳在 75**
 - ✅ 装包验收四项全过（§29.4.6）
 - ✅ §29.4.3~29.4.5 新增（GTAO 根因 / 通道判断三步法 / 去歧义采集）
-- ✅ **10 条「仍需人工确认」已逐条分档标注**（`f0c1dbf`）
+- ✅ 10 条「仍需人工确认」已分档（`f0c1dbf`）：✅ 已过 8 / 🟡 部分过 2 / ⏳ 未专项验证 4
+- ✅ 记忆收尾已推（`afaeb24`）
 
 【❌ 决定不做】① 四格式字节级进度；② `scan_supported_files`（拖入目录）
 
-【10 条「仍需人工确认」的核查结论（2026-12-09，依据日志/状态库/记忆，非印象）】
-- **✅ 已过 8 条**：§27 关联启动+单实例+双击（三项全过）、§23 最近文件重开、§31 视图平滑、§33 入场动画
-- **🟡 部分过 2 条**：
-  - §35 FBX 兼容 ——「单位自动预选」**已证实**：`07:31:44` 打开 `Shoved Reaction With Spin.fbx` 的同一秒 `display.sourceUnit` 写为 `"cm"`；缺贴图/多层贴图提示、PBR 回退、FBX 6.x 报错三类未触发
-  - §28 HDR 导入 —— 库内有 `customHdrPath` 指向 `app/env/045-….hdr` 且该副本已删，但**当前 `source=builtin`，退化路径没被走到**，不能算验证过
-- **⏳ 未专项验证 4 条（≠有缺陷，只是没实测样本）**：
-  - §24 轴向切换（打开过 2 个 FBX 但无切换记录）
-  - §25 MTL 绝对路径（**从未打开过 `.obj`**，格式分布 14×glb / 11×stl / 2×fbx）
-  - §26 截图（日志无记录）
-  - §34 光源可视化（`display.showLightGizmos` 从未持久化 ⇒ 开关从未开过）
+【4 条未专项验证（≠ 有缺陷，各几分钟可补，不阻塞交付）】
+- §24 轴向切换（打开过 2 个 FBX 但无切换记录）
+- §25 MTL 绝对路径（**从未打开过 `.obj`**）
+- §26 截图（日志无记录）
+- §34 光源可视化（`display.showLightGizmos` 从未持久化 ⇒ 开关从未开过）
 
-【⚠️ 修正过的自身误判】此前我说"§44 整体通过覆盖了 §31/§33/§34"是**错的** —— §44 原文只覆盖 **§38~§43**。已在 §44 开头补范围声明，并把这三节改回独立评估（§34 实为未验证）。
+【2 条部分过】
+- §35 FBX：单位自动预选**已证实**（`07:31:44` 打开 FBX 同秒 `display.sourceUnit="cm"`）；缺贴图提示/PBR 回退/FBX 6.x 报错未触发
+- §28 HDR：副本已删且应用正常，但当前 `source=builtin`，**退化路径没被走到**，不能算验证过
 
-【🆕 GTAO 状态已变（2026-12-09 08:28:59 查库确认）】`postfx.channels` 现为 **gtao=开 / bloom=开 / dof=关**。两个推论：
-1. GTAO 现已打开，按 §29.4.5 重采一份快照即可验到；此前快照（07:57）无它，是因为当时库里是关的，时间线自洽；
-2. 之前"`bloom=true` 但快照无泛光"的矛盾**已得到解释**（那次快照后约 30 分钟通道设置被改动过，库只记"上次保存的状态"），从"未核实"降级为"已解释"，但仍建议重采时顺手确认。
+【⚠️ 已修正的自身误判】§44 的"整体通过"**只覆盖 §38~§43**，不含 §31/§33/§34；已在 §44 补范围声明。
 
-【⏳ 真正待补的只剩两组数字】① GTAO+泛光同开的帧率（GTAO 现已打开，直接重采即可）；② 上述 4 条未验条目（各几分钟，不阻塞交付）。
+【🆕 GTAO 已开启（2026-12-09 08:28:59 查库确认）】`postfx.channels` 现为 gtao=开 / bloom=开 / dof=关。**唯一剩下的数字**：GTAO+泛光同开的帧率——按 §29.4.5 重采即可（先动滑杆触发持久化，确认 `生效 pass` 出现 `mv-postfx-gtao`）。此前"bloom=true 但快照无泛光"的矛盾已解释为"库只记上次保存状态"，但尚未重采确认。
 
-【环境与仓库】`threejs-reference/`（24 文件参考包）仍 untracked —— 唯一未决事项。main 与 origin/main 一致。验证基线：vitest **577/577（49 文件）**、cargo 48/48、diagnose-sfc 15/15、build 成功。
+【环境与仓库】`threejs-reference/`（24 文件参考包）仍 untracked —— **唯一未决事项**，是否入库待用户定。main 与 origin/main 一致（`afaeb24`）。验证基线：vitest **577/577（49 文件）**、cargo 48/48、diagnose-sfc 15/15、build 成功。
+
+【推送环境】会话为 danger-full-access 时 `git push` 直接成功，**不要请求 sandbox 升级**；`PROJECT_MEMORY.md` 按惯例单独 `chore(memory):` 提交；推送后必须 `git rev-parse HEAD` 与 `git ls-remote` 双向核对哈希。
 
 ## 备注 Notes
 
