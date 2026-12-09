@@ -695,6 +695,37 @@ assets/hdr/
 【验证】`pnpm test` **573/573（49 文件，基线 552/48）**、`diagnose-sfc.cjs` 15/15（Viewer 绑定 96→99）、`pnpm build` 成功；未跑 cargo test（零 Rust 改动，本项刻意未新增命令）。
 
 【真机待验（§48.4）】授权模式=仅文件本身打开带 MTL/贴图的 OBJ 应出现按钮 → 点后贴图出现且提示"已全部加载"；贴图移到目录外再点应给 warning 而非 success；受保护目录应给"移到子目录"建议。
+- [2026-12-09 15:50] [工作记录] model-viewer 代码侧收尾完成（远端 87b81cd）：审计缺口全部处置，只剩真机验收 — model-viewer 项目**代码侧收尾完成**（远端 `origin/main` = `87b81cd`）。本轮（2026-12-09）把审计出的全部缺口处置完毕。
+
+【本轮 6 个提交（按职责拆分，均已推送）】
+- `e1113d6` `fix(layout):` 模型信息页/显示页补齐防裁切保护（四面板对齐）
+- `bded2d9` `docs:` 修正过期陈述、补齐 README、新增 §46，删 `public/favicon.svg`
+- `5b86240` `feat(open):` 超大文件加载前确认（§47）
+- `9807407` `docs:` §47 记录
+- `b9b3a2a` `feat(open):` 缺失外部资源一步重试（§48）
+- `aa071b5` `docs:` §48 记录
+- `e8da50d` `docs:` 两项功能缺口正式标注"不做"
+- 另有 3 个 `chore(memory):` 受控文件单独提交
+
+【最终处置表（§46.6，这是权威结论）】
+| 项 | 状态 |
+|---|---|
+| 超大文件事前确认 | ✅ §47 |
+| 缺失资源一步重试 | ✅ §48 |
+| 四格式字节级进度 | ❌ 决定不做 |
+| `scan_supported_files` | ❌ 决定不做 |
+| §29.4 性能基准数字 | ⏳ 留待真机 |
+| 各节人工确认条目 | ⏳ 留待真机 |
+
+【"决定不做"的写档手法（可复用）】用户说"不做"后，只在一个地方写"不做"是不够的 —— 旧文档里同一件事往往散落在架构图、接口示例、目录说明、边界表、里程碑表等多处（本次 `scan_supported_files` 就散在 §5.3 调用示例、§8 #9、§14.2、§4.3、§4.4 五处）。做法：① 用一次 `Select-String` 把关键词全部定位；② 每处就地补一句"决定不做 + 指向定案章节"；③ 在定案章节里写清**理由**与**"如果以后要捡起来的入手点"**。只删不写理由，下一轮会被重新提出来讨论。
+
+【收尾时的文档口径】README 的「计划中（M6 剩余）」改成「收尾状态」并明说"代码侧已无待办，剩下的是只有人能做的两件事"；「已知限制」里新增"两项已决定不做的功能"并强调**它们不是 bug** —— 这一句能挡掉大量未来的重复提报。
+
+【验证基线（最终）】`pnpm test` **573/573（49 个文件）**、`cargo test` **48/48**、`scripts/diagnose-sfc.cjs` **15/15**、`pnpm build` 成功。未提交任何代码改动（最后两个提交纯文档）。
+
+【只剩真机】① §29.4 性能基准数字（素材 `benchmark-models/large-100352.stl` / `large-399618.stl`，流程见 §29.1，含「复制性能快照」）；② 装 `ModelViewer_0.1.0_x64-setup.exe`（16.26 MB）后验证 7 种扩展名双击打开与单实例转交；③ 各节 §46.5 / §47.5 / §48.4 / §45.5 的人工确认项。
+
+【未决】`threejs-reference/`（24 文件参考包）仍 untracked，是否入库未定。
 
 ## 经验教训 Lessons Learned
 
@@ -1402,27 +1433,25 @@ expect(b).toBeGreaterThan(a)
 【复用要点】① 见到 `grantWrite(<workspace>)` / `SetNamedSecurityInfoW failed` 先想到**目录权限**，别去折腾 registry 或代理；② 脚本必须不受限运行，且**一次调用**即完成诊断+修复，不要拆成两次；③ 本项目的 `-Out` 不要放在技能资源目录（技能卸载即删）。
 
 【同类经验（本会话已确认）】vitest / vite / cargo 拉新依赖 / `pnpm tauri build` / `git push` 在受限沙箱下都需 `sandbox_permissions: danger-full-access`：vitest 与 vite 是子进程命名管道限制（`spawn EPERM`），git push 是 ssh 经 `sh.exe` 包装（`couldn't create signal pipe`）。纯本地 git 命令与 `node scripts/diagnose-sfc.cjs` 不需要放宽。
-- [2026-12-09 15:26] [行动指南] model-viewer 待办（远端 40fc726）：A 组 + B1 大文件确认 + B2 一步重试已完成；剩 2 项低价值缺口 + 性能基准仍空白 — model-viewer 收尾待办（截至 2026-12-09，远端 40fc726）。**A 组、B1、B2 均已完成，只剩下面这些。**
+- [2026-12-09 15:26] [行动指南] model-viewer 收尾定案（远端 87b81cd）：代码侧无待办，两项已定"不做"，只剩性能基准与装包验收 — model-viewer 收尾定案（2026-12-09，远端 **87b81cd**）。**代码侧已无待办**，只剩只有人能做的真机验收。
 
-【已完成（不要再做）】
-- A1 ✅ 两面板补 `max-height` + `> * { flex-shrink: 0 }`（四面板全对齐，§46.1）。
-- A2 ✅ 文档漂移 5 处已修；A3 ✅ 设计文档 §46。
-- **B1 ✅ 超大文件事前确认**（§47，`5b86240`）：`core/fileSizeGuard.js` + `perf.warnFileSizeMB`（默认 200 MB，1~4096，不可关闭只能调大）+ 设置页阈值项；确认在 `beginLoading` 之前。顺带修掉 `openFromSources` 先换手导致"取消打开大文件把当前模型贴图弄花"的既有缺陷。
-- **B2 ✅ 缺失外部资源一步重试**（§48，`b9b3a2a`）：`core/missingResources.js` + `platform.grantModelDirectory()`（复用 `allow_asset_paths` 的 parent-recursive，**未新增 Rust 命令**）+ `useModelOpen.retryMissingResources()` + `ModelInfoPanel` 的「授权所在目录并重试」按钮。关键取舍：重试固定用 parent-recursive（不跟随用户设置）、必须重新加载而非只补权限、结果分 success/warning/error 三态。
+【已完整收口，不要重做】
+- A1 ✅ 四个侧栏面板布局对齐（`max-height` + `> * { flex-shrink: 0 }`，§46.1）
+- A2 ✅ 文档漂移 5 处已修（§45.6 / §31.4 / 安装包名与体积 4 处 / README 功能清单 / 删 `public/favicon.svg`）
+- A3 ✅ 设计文档 §46 本轮记录
+- B1 ✅ 超大文件事前确认（§47，`5b86240`）：`core/fileSizeGuard.js` + `perf.warnFileSizeMB`（默认 200 MB，1~4096，不可关闭只能调大）+ 设置页阈值项；确认在 `beginLoading` 之前。顺带修掉 `openFromSources` 先换手导致"取消打开大文件把当前模型贴图弄花"的既有缺陷
+- B2 ✅ 缺失外部资源一步重试（§48，`b9b3a2a`）：`core/missingResources.js` + `platform.grantModelDirectory()`（复用 `allow_asset_paths` 的 parent-recursive，**零 Rust 改动**）+ `useModelOpen.retryMissingResources()` + 信息面板按钮；SO 关键取舍：重试固定用 parent-recursive、必须重新加载、结果三态
 
-【B｜剩余功能缺口，仍需用户拍板】
-1. FBX/OBJ/PLY/3MF 字节级进度（§20.2 第 3 条，低价值；目前只有 STL 与 glTF 接 `onFileProgress`）。
-2. `scan_supported_files`（拖入目录展开，§5.3 Phase 6 可选，低价值，可正式标"不做"）。
+【❌ 决定不做（用户 2026-12-09 明确，已在 §46.6 与各原出处标注，不要重做）】
+1. FBX/OBJ/PLY/3MF 字节级加载进度。理由：要按各 loader 实现分别接线（OBJ/MTL 两条线、PLY 直读、3MF 解 zip），还要处理无 Content-Length 时 percent 恒 0；收益只是遮罩上的百分比，现有实现已给出资源级/不确定进度。**若以后要捡**：在 `formatLoaders.js` 四个 loader 里透传 `onProgress`，接口已存在于 `ModelLoader.loadModel` 的 `onFileProgress`。
+2. `scan_supported_files`（拖入目录展开）。理由：与「一次只开一个模型」冲突；"目录里 50 个模型打开哪个"没有比让用户自己选更好的答案；还得新增 Rust 命令。**若以后要捡**：需新命令 + "选哪个"的 UI，先有明确需求再动。
 
-【C｜只能真机做】
-- **§29.4 性能基准数字仍完全空白**（10 万 / 40 万面 FPS + 性能快照文本）。素材：`benchmark-models/large-100352.stl`、`large-399618.stl`；流程见 §29.1。现多了阴影+GTAO 固定开销，比当初更需要这组数字。
-- §46.5 矮窗口下模型信息页/显示页能否滚到最后一行。
-- §47.5 大文件确认 4 条（弹框文案、**取消后当前模型与贴图不变**、继续打开正常、阈值 4096 后不再弹且库内非法值回落 200）。
-- §48.4 一步重试 4 条（授权模式=仅文件本身打开带 MTL/贴图的 OBJ 应出现按钮 → 点后贴图出现；贴图移到目录外应给 warning 而非 success；受保护目录给"移到子目录"建议）。
-- §45.5 内置全景 `tauri.localhost` 下 `/hdr/*.hdr` 能否取到；§45.8 竞态修复后连切是否稳；84d89b3 动画时间轴修复是否生效。
-- productName 改名副作用：旧 `%LOCALAPPDATA%\三维模型查看器\` 下次装包后残留，需手动卸载一次。
+【⏳ 只剩真机验收（代码侧已就绪）】
+1. **§29.4 性能基准数字**（最该做、至今完全空白）：`benchmark-models/large-100352.stl`、`large-399618.stl` 已生成；流程 §29.1：打开 → `F` 适配 → `I` 开 HUD → 静止 5 s 读 FPS → `T` 转盘再读 → 点「复制性能快照」把文本回填。现多了阴影+GTAO 固定开销，比当初更需要这组数字。
+2. **装包后的"双击打开"验收**：安装 `ModelViewer_0.1.0_x64-setup.exe`（16.26 MB），验证 7 种扩展名双击可开、程序已运行时再双击复用同一窗口并置前。注意旧 `%LOCALAPPDATA%\三维模型查看器\` 需手动卸载一次。
+3. 各节「仍需人工确认」条目：§46.5 矮窗口滚动、§47.5 大文件确认 4 条（**重点：取消后当前模型与贴图不变**）、§48.4 一步重试 4 条、§45.5 内置全景 `/hdr/*.hdr` 能否取到。
 
-【D｜工作区】干净（仅 `threejs-reference/` 24 文件参考包仍 untracked，是否入库未定）。main 与 origin/main 一致（40fc726）。
+【环境与仓库】`threejs-reference/`（24 文件参考包）仍 untracked，是否入库未定。main 与 origin/main 一致（87b81cd）。验证基线：vitest 573/573（49 文件）、cargo 48/48、diagnose-sfc 15/15、build 成功。
 
 ## 备注 Notes
 
