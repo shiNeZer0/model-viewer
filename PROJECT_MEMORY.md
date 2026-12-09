@@ -872,6 +872,36 @@ A3 §45.5 里**永远没有确认记录**的三条：8 张全景图的**观感**
 【提交后复验】`pnpm test` **577/577（49 文件）**、`scripts/diagnose-sfc.cjs` **15/15**。
 
 【环境】会话策略已是 danger-full-access，`git push` 直接成功、**不需要也不应请求 sandbox 升级**；预设 `GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20'` 避免 SSH 交互卡住。长中文提交信息走 `git commit -F <文件>`（消息文件放 `.git/` 下、提交后已删除），避开 PowerShell 下 `-m` 的引号解析坑。
+- [2026-12-09 16:48] [工作记录] 版本提升到 1.0.0（远端 3374224）：三处同步 + 界面版本改为 vite 构建期注入，但未重新打包 — model-viewer **版本提升到 1.0.0**（提交 `20cbe5e` 功能 + `86e6cbb` 文档 + `3374224` 记忆，已推送，远端 **3374224**）。
+
+【三处版本号，职责各不相同（改时三处都要动）】
+| 位置 | 决定什么 |
+|---|---|
+| `package.json` | 前端事实源；也是界面版本号的来源 |
+| `src-tauri/tauri.conf.json` | **安装包文件名** + 「设置→应用」里显示的版本 |
+| `src-tauri/Cargo.toml` | 可执行文件内嵌版本；改后 `Cargo.lock` 的 `model-viewer` 条目会自动跟着变（属正常，无其它依赖漂移） |
+
+【顺带修掉一处硬编码（本轮最有价值的改动）】
+`Settings.vue` 的「关于 → 应用版本」原来**写死 `0.1.0`**，升版本时最容易漏。已改为**构建期注入**：
+```js
+// vite.config.js
+const appVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+export default defineConfig({ define: { __APP_VERSION__: JSON.stringify(appVersion) } })
+// Settings.vue
+const appVersion = __APP_VERSION__
+```
+**为什么不用 Tauri 的 `getVersion()`**：① 它是异步的，桌面端为一个显示字符串引入 loading 态不值；② Web 预览下没有 Tauri API，还得再写降级分支。构建期注入对两端一视同仁，且**版本号从此只有 `package.json` 一处需要改**。
+**验证注入确实生效**：`pnpm build` 后实测 `dist/assets/Settings-*.js` 中含 `1.0.0`（不只是改了源码）。
+
+【1.0.0 的判定依据（可复核，非拍脑袋）】M0~M6 七项里程碑全部完成、装包验收四项通过、性能达标（10 万面 81 fps / 40 万面 74.7 fps）、10 条「仍需人工确认」已分档且无阻塞缺陷。
+
+【⚠️ 明确未做：没有重新打包】本轮只改版本号与注入方式，**未执行 `pnpm tauri build`**。因此 `src-tauri/target/release/bundle/nsis/` 下现存的仍是 **`ModelViewer_0.1.0_x64-setup.exe`**（16.26 MB，2026-10-14 产出）。要拿到 1.0.0 的包必须重跑打包，预期产出 `ModelViewer_1.0.0_x64-setup.exe`。已装的是 0.1.0，与 1.0.0 属不同版本，覆盖安装或先卸载均可。
+
+【文档处理原则】文档/README 里原有的 `0.1.0` **不回改** —— 那是当时的事实（那时产出的确实是 0.1.0 的包）。只在能体现"当前版本"的位置补充（README 新增「版本（v1.0.0）」小节、设计文档新增 §50）。
+
+【验证】`pnpm test` **577/577（49 文件）**、`cargo test` **48/48**、`cargo check` 通过（30.4s，印证 Cargo.toml 的 1.0.0 合法）、`diagnose-sfc.cjs` 15/15（Settings 绑定 28→29）、`pnpm build` 成功且产物含 `1.0.0`。
+
+【环境】`cargo check` / `cargo test` / `pnpm build` 在 danger-full-access 下正常；`git push` 直接成功，无需升级。工作区干净，`threejs-reference/` 仍 untracked 未处理。
 
 ## 经验教训 Lessons Learned
 
@@ -1633,6 +1663,50 @@ push 打印成功不等于远端真的收到（尤其网络瞬断时）。本轮
 - 长中文提交信息用 `git commit -F <文件>`，消息文件放 `.git/` 下（不进工作区）、提交后删除 —— 规避 PowerShell 下 `-m` 把引号内容解析成 pathspec 的坑。
 
 【适用范围】所有"提交并推送"请求，尤其是**同一会话内已经被授权推过多次**的场景：此时最容易把"再推一次"误读成"又有新内容要推"。
+- [2026-12-09 16:48] [经验教训] 桌面应用升版本：三处声明职责不同必全改、界面版本改构建期注入、必须验产物、旧版记录不回改、改号≠出包 — 给桌面应用升版本号时，本项目确认的可复用做法（Tauri + Vite 组合，2026-12-09 从 0.1.0 升到 1.0.0）：
+
+【1｜先全量定位版本号出现的位置，别只改 package.json】
+```powershell
+Select-String -Path package.json,src-tauri/tauri.conf.json,src-tauri/Cargo.toml -Pattern '"version"|^version'
+# 再扫界面与文档里有没有硬编码
+Select-String -Path src/**/*.vue,README.md,docs/*.md -Pattern '0\.1\.0'
+```
+本项目共 **5 处**：三处声明 + `Settings.vue` 的界面硬编码 + README 的安装包文件名。**漏掉任何一处都会出现"装的是 1.0.0、界面显示 0.1.0"这类不一致。**
+
+【2｜三处声明的职责不同，必须都改】
+| 位置 | 决定什么 | 漏改的后果 |
+|---|---|---|
+| `package.json` | 前端事实源 | 若界面从它取值，会显示旧版本 |
+| `src-tauri/tauri.conf.json` | **安装包文件名** + 「设置→应用」显示版本 | 产出的包名仍是旧版 |
+| `src-tauri/Cargo.toml` | 可执行文件内嵌版本 | exe 属性里的版本旧 |
+改 `Cargo.toml` 后 **`Cargo.lock` 会自动跟着变**（`model-viewer` 条目），这是正常的，不是依赖漂移 —— 提交前用 `git diff src-tauri/Cargo.lock` 确认只有那一行。
+
+【3｜界面里的版本号一律用构建期注入，禁止硬编码】
+```js
+// vite.config.js
+const appVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+export default defineConfig({ define: { __APP_VERSION__: JSON.stringify(appVersion) } })
+```
+```vue
+const appVersion = __APP_VERSION__
+```
+**为什么不用 Tauri 的 `getVersion()`**：它是 `Promise<string>`（异步），桌面端为一个显示字符串要引入 loading 态不值；且 **Web 预览下根本没有 Tauri API**，还需再写降级分支。构建期注入两端一致，且版本号从此只有 `package.json` 一处要改。
+**注意**：`__APP_VERSION__` 是 vite define 的全局常量，项目的 `diagnose-sfc.cjs` 这类"检查未声明名字"的脚本可能误报 —— 本轮实测未误报（它只检查模板绑定），但换工具时要留意。
+
+【4｜改完必须验证"注入真的进了产物"】
+```powershell
+pnpm build
+Select-String -Path dist/assets/*.js -Pattern '1\.0\.0' -AllMatches
+```
+只改源码不验证产物，很可能 `define` 没生效却以为改好了（本轮实测 `dist/assets/Settings-*.js` 命中 `1.0.0`）。
+
+【5｜历史文档里的旧版本号不要回改】
+设计文档里"产出过 `ModelViewer_0.1.0_x64-setup.exe`"这类记录是**当时的事实**，回改成 1.0.0 会变成假记录。**做法**：新增一个「版本」小节写明当前版本，旧记录保持原样。
+
+【6｜"改了版本号"≠"打出了新版安装包"】
+`tauri.conf.json` 的 `version` 只影响**下次打包**。不改版本直接重跑 `pnpm tauri build` 才会产出新包；只改配置而不打包，`target/release/bundle/nsis/` 下仍是旧包。**汇报时必须把这两件事分开说**，否则用户会以为拿到了新版本。
+
+【适用范围】Tauri / Electron 等"配置 + 前端 + 原生工程三处都有版本号"的桌面应用；`[3][4]` 也适用于任何用 Vite define 注入构建期常量的场景。
 
 ## 行动指南 Action Guide
 
@@ -1750,38 +1824,35 @@ push 打印成功不等于远端真的收到（尤其网络瞬断时）。本轮
 【复用要点】① 见到 `grantWrite(<workspace>)` / `SetNamedSecurityInfoW failed` 先想到**目录权限**，别去折腾 registry 或代理；② 脚本必须不受限运行，且**一次调用**即完成诊断+修复，不要拆成两次；③ 本项目的 `-Out` 不要放在技能资源目录（技能卸载即删）。
 
 【同类经验（本会话已确认）】vitest / vite / cargo 拉新依赖 / `pnpm tauri build` / `git push` 在受限沙箱下都需 `sandbox_permissions: danger-full-access`：vitest 与 vite 是子进程命名管道限制（`spawn EPERM`），git push 是 ssh 经 `sh.exe` 包装（`couldn't create signal pipe`）。纯本地 git 命令与 `node scripts/diagnose-sfc.cjs` 不需要放宽。
-- [2026-12-09 15:26] [行动指南] model-viewer 收官（远端 afaeb24）：全部完成，仅剩 GTAO+泛光帧率一组数字与 4 条可选补验 — model-viewer**代码侧全部完成**（2026-12-09，远端 **afaeb24**）。M6 七项收官，装包验收四项全过，10 条「仍需人工确认」已分档标注。
+- [2026-12-09 15:26] [行动指南] model-viewer v1.0.0（远端 3374224）：版本已升级，唯一明确未做的是重新打包出 1.0.0 安装包 — model-viewer**代码侧全部完成，版本已升到 1.0.0**（2026-12-09，远端 **3374224**）。
+
+【当前版本与打包状态（重要）】
+- 版本号 **1.0.0**，三处同步：`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml`（+ `Cargo.lock` 自动跟随）。
+- 界面「关于 → 应用版本」已改为 **vite 构建期注入**（`__APP_VERSION__` 从 `package.json` 读），不再硬编码。
+- **⚠️ 尚未重新打包**：`src-tauri/target/release/bundle/nsis/` 下现存的仍是 `ModelViewer_0.1.0_x64-setup.exe`（16.26 MB）。**要拿 1.0.0 的包必须重跑 `pnpm tauri build`**，预期产出 `ModelViewer_1.0.0_x64-setup.exe`。已装的是 0.1.0，与 1.0.0 属不同版本。
 
 【已完整收口，不要重做】
 - A1 ✅ 四侧栏面板布局对齐（§46.1）；A2 ✅ 文档漂移 5 处；A3 ✅ §46
-- B1 ✅ 超大文件事前确认（§47，`5b86240`）+ 顺带修掉"取消打开大文件把当前模型贴图弄花"
-- B2 ✅ 缺失资源一步重试（§48，`b9b3a2a`）：零 Rust 改动、必须重载、结果三态
-- ✅ 性能快照三处采集缺陷已修（§49，`927eee4`）
-- ✅ 性能基准已回填（§29.4.1，`33ed779`）：10 万面 **81 fps** / 40 万面 **74.7 fps**。**判据必须用累计帧差，`FPS` 字段被 vsync 钳在 75**
+- B1 ✅ 超大文件事前确认（§47）+ 顺带修掉"取消打开大文件把当前模型贴图弄花"
+- B2 ✅ 缺失资源一步重试（§48）：零 Rust 改动、必须重载、结果三态
+- ✅ 性能快照三处采集缺陷已修（§49）
+- ✅ 性能基准已回填（§29.4.1）：10 万面 **81 fps** / 40 万面 **74.7 fps**。**判据必须用累计帧差，`FPS` 被 vsync 钳在 75**
 - ✅ 装包验收四项全过（§29.4.6）
-- ✅ §29.4.3~29.4.5 新增（GTAO 根因 / 通道判断三步法 / 去歧义采集）
-- ✅ 10 条「仍需人工确认」已分档（`f0c1dbf`）：✅ 已过 8 / 🟡 部分过 2 / ⏳ 未专项验证 4
-- ✅ 记忆收尾已推（`afaeb24`）
+- ✅ §29.4.3~29.4.5（GTAO 根因 / 通道判断三步法 / 去歧义采集）
+- ✅ 10 条「仍需人工确认」已分档：✅ 已过 8 / 🟡 部分过 2 / ⏳ 未专项验证 4
+- ✅ **§50 版本更新记录 + README 版本小节**
 
 【❌ 决定不做】① 四格式字节级进度；② `scan_supported_files`（拖入目录）
 
-【4 条未专项验证（≠ 有缺陷，各几分钟可补，不阻塞交付）】
-- §24 轴向切换（打开过 2 个 FBX 但无切换记录）
-- §25 MTL 绝对路径（**从未打开过 `.obj`**）
-- §26 截图（日志无记录）
-- §34 光源可视化（`display.showLightGizmos` 从未持久化 ⇒ 开关从未开过）
+【⏳ 仍待补的（都不阻塞交付）】
+1. **重新打包出 1.0.0 安装包**（`pnpm tauri build`）—— 本轮唯一明确没做的事
+2. **GTAO+泛光同开的帧率**：GTAO 现已开启（`postfx.channels` 于 08:28:59 更新为 gtao=开/bloom=开/dof=关），按 §29.4.5 重采即可
+3. 4 条未专项验证：§24 轴向切换、§25 MTL 绝对路径（**从未打开过 .obj**）、§26 截图、§34 光源可视化（开关从未开过）
+4. 2 条部分过：§35 FBX（单位预选已证实）、§28 HDR（当前 source=builtin，退化路径没走到）
 
-【2 条部分过】
-- §35 FBX：单位自动预选**已证实**（`07:31:44` 打开 FBX 同秒 `display.sourceUnit="cm"`）；缺贴图提示/PBR 回退/FBX 6.x 报错未触发
-- §28 HDR：副本已删且应用正常，但当前 `source=builtin`，**退化路径没被走到**，不能算验证过
+【环境与仓库】`threejs-reference/`（24 文件参考包）仍 untracked —— **唯一未决事项**。main 与 origin/main 一致（3374224）。验证基线：vitest **577/577（49 文件）**、cargo **48/48**、cargo check 通过、diagnose-sfc 15/15、build 成功且产物含 `1.0.0`。
 
-【⚠️ 已修正的自身误判】§44 的"整体通过"**只覆盖 §38~§43**，不含 §31/§33/§34；已在 §44 补范围声明。
-
-【🆕 GTAO 已开启（2026-12-09 08:28:59 查库确认）】`postfx.channels` 现为 gtao=开 / bloom=开 / dof=关。**唯一剩下的数字**：GTAO+泛光同开的帧率——按 §29.4.5 重采即可（先动滑杆触发持久化，确认 `生效 pass` 出现 `mv-postfx-gtao`）。此前"bloom=true 但快照无泛光"的矛盾已解释为"库只记上次保存状态"，但尚未重采确认。
-
-【环境与仓库】`threejs-reference/`（24 文件参考包）仍 untracked —— **唯一未决事项**，是否入库待用户定。main 与 origin/main 一致（`afaeb24`）。验证基线：vitest **577/577（49 文件）**、cargo 48/48、diagnose-sfc 15/15、build 成功。
-
-【推送环境】会话为 danger-full-access 时 `git push` 直接成功，**不要请求 sandbox 升级**；`PROJECT_MEMORY.md` 按惯例单独 `chore(memory):` 提交；推送后必须 `git rev-parse HEAD` 与 `git ls-remote` 双向核对哈希。
+【发布判定依据】1.0.0 = M0~M6 七项里程碑完成 + 装包验收四项通过 + 性能达标 + 无阻塞缺陷。
 
 ## 备注 Notes
 
