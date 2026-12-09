@@ -278,8 +278,24 @@ async function resetDisplay() {
   flex-direction: column;
   gap: 8px;
   padding: 12px;
+  /* 双保险，确保这个面板**自己**能滚动，不依赖祖先的高度链：
+     1) height:100% —— 祖先高度链完整时精确填满标签页内容区；
+     2) max-height 由视口推导（顶栏 52 + 状态栏 30 + 标签页头约 48），
+        任何一层祖先高度退化成 auto 时，面板仍能拿到确定高度，
+        overflow-y 才会生效（否则百分比高度静默退化、内容被裁掉够不到）。 */
   overflow-y: auto;
   height: 100%;
+  max-height: calc(100vh - 130px);
+}
+
+/*
+ * 子项一律不参与收缩：面板是固定高度的 flex 列容器，若子项可被压缩，
+ * flex 会把它们挤到低于内容高度；而 el-alert / el-card 自带 overflow:hidden，
+ * 被挤掉的部分会**静默裁切、既看不到也滚不到**（与光照页光源卡片同因）。
+ * 约定：子项永远保持自然高度，溢出全部交给面板这一个滚动容器。
+ */
+.display-panel > * {
+  flex-shrink: 0;
 }
 
 .display-panel__note {
