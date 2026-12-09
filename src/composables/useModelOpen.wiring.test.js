@@ -22,6 +22,10 @@ const SOURCE = readFileSync(
   fileURLToPath(new URL('./useModelOpen.js', import.meta.url)),
   'utf8',
 )
+const PANEL_SOURCE = readFileSync(
+  fileURLToPath(new URL('../components/panels/ModelInfoPanel.vue', import.meta.url)),
+  'utf8',
+)
 
 /** 去掉行注释与块注释，避免注释里的示例文字干扰顺序断言 */
 const CODE = SOURCE.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
@@ -51,6 +55,52 @@ describe('超大文件确认的接线', () => {
   it('取消时没有副作用：不调 beginLoading、不弹错误', () => {
     // 形如 `if (!(await confirmLargeFile(source))) return false`
     expect(CODE).toMatch(/if\s*\(\s*!\s*\(\s*await confirmLargeFile\(source\)\s*\)\s*\)\s*return false/)
+  })
+})
+
+describe('缺失资源一步重试的接线（§8 #3）', () => {
+  it('重试流程确实存在并导出（守卫不能空转）', () => {
+    expect(CODE).toContain('retryMissingResources')
+    expect(CODE).toMatch(/return\s*\{[\s\S]*retryMissingResources,/)
+  })
+
+  it('先用 parent-recursive 补授权，再重开文件', () => {
+    const retryStart = indexOfOrFail(/async function retryMissingResources/)
+    const grantIndex = CODE.search(/grantModelDirectory\(model\.filePath\)/)
+    const reopenIndex = CODE.search(/openModelAtPath\(model\.filePath\)/)
+    expect(grantIndex).toBeGreaterThan(retryStart)
+    expect(reopenIndex).toBeGreaterThan(grantIndex)
+  })
+
+  it('补授权失败时**不**继续重开（不能拿没权限的路径硬load）', () => {
+    // 形如 `if (!result.granted) { ...; return { granted: false } }`
+    expect(CODE).toMatch(/if\s*\(\s*!result\.granted\s*\)\s*\{[\s\S]{0,320}?return\s*\{\s*granted:\s*false\s*\}/)
+  })
+
+  it('重开必须走完整加载（openFromSources），而不是只补权限就以为好了', () => {
+    // 关键约束：缺失清单是加载过程中收集的、材质已按缺贴图降级，
+    // 只补授权而不重载，界面不会变好 —— 用户会以为按钮没用
+    // 注意要限定在本函数体内找：openFromSources 在文件前面也出现过（openPath 等）
+    const body = CODE.slice(
+      indexOfOrFail(/async function retryMissingResources/),
+      indexOfOrFail(/function fitView/),
+    )
+    const reopenIndex = body.search(/openModelAtPath\(model\.filePath\)/)
+    const loadIndex = body.search(/await openFromSources\(/)
+    expect(reopenIndex).toBeGreaterThan(-1)
+    expect(loadIndex).toBeGreaterThan(reopenIndex)
+  })
+
+  it('Web 端与无路径时明确拒绝，而不是静默无事发生', () => {
+    expect(CODE).toMatch(/if\s*\(\s*!isTauri\s*\|\|\s*!model\.filePath\s*\)/)
+  })
+
+  it('面板只发事件、不自己拼授权与加载链路', () => {
+    expect(PANEL_SOURCE).toContain("defineEmits(['retry-missing'])")
+    expect(PANEL_SOURCE).toContain('@click="onRetryMissing"')
+    // 面板里不应出现编排细节：否则会与 useModelOpen 各写一份、以后必分叉
+    expect(PANEL_SOURCE).not.toContain('grantModelDirectory')
+    expect(PANEL_SOURCE).not.toContain('openModelAtPath')
   })
 })
 

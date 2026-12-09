@@ -99,7 +99,7 @@
     <aside class="viewer__aside" :class="{ 'is-collapsed': asideCollapsed }">
       <el-tabs v-model="activeTab" class="viewer__tabs">
         <el-tab-pane label="模型信息" name="info">
-          <ModelInfoPanel />
+          <ModelInfoPanel :retrying="retryingMissing" @retry-missing="onRetryMissing" />
         </el-tab-pane>
         <el-tab-pane :label="treeTabLabel" name="tree">
           <ModelTreePanel
@@ -218,8 +218,24 @@ const isActive = ref(true)
 /** 「最近」弹层是否展开（点开某个历史文件后要主动收起） */
 const recentMenuOpen = ref(false)
 
-const { openViaDialog, openPath, cancelLoading, fitView, registerDropTarget } =
+const { openViaDialog, openPath, cancelLoading, fitView, registerDropTarget, retryMissingResources } =
   useModelOpen(engineRef)
+
+/**
+ * 「授权所在目录并重试」的进行中标记。
+ * 放在 Viewer 而不是面板里：编排（补授权 + 重开）在本层，状态跟着它走才不会有两份真相。
+ */
+const retryingMissing = ref(false)
+
+async function onRetryMissing() {
+  if (retryingMissing.value) return
+  retryingMissing.value = true
+  try {
+    await retryMissingResources()
+  } finally {
+    retryingMissing.value = false
+  }
+}
 
 let unlistenDrop = () => {}
 /** 订阅"第二个实例被拦下后转发过来的打开请求" */

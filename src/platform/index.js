@@ -178,6 +178,44 @@ export async function revokeGrants() {
   return backend.revokeAssetGrants()
 }
 
+/**
+ * 补齐某个模型所在目录的读取授权（供「授权该目录…」一步重试用）。
+ *
+ * 为什么要单独一个函数：`sourcesFromPaths` 会顺手重开文件，而重试的语义是
+ * **只补权限、不动当前模型** —— 补完由调用方重新加载，避免这里顺带把模型切掉。
+ *
+ * 不新增 Rust 命令：`allow_asset_paths` 本身就支持 `parent-recursive`，
+ * 它就是"把父目录整棵树授权"这件��。这里只负责把"失败"翻译成带 code 的结果，
+ * 让上层能区分"被拒"与"成功但还缺资源"。
+ *
+ * @param {string} filePath 模型自身路径
+ * @returns {Promise<{granted: boolean, code?: string, detail?: string}>}
+ */
+export async function grantModelDirectory(filePath) {
+  if (!isTauri) return { granted: false, code: 'REOPEN_UNSUPPORTED' }
+  if (typeof filePath !== 'string' || !filePath) {
+    return { granted: false, code: 'FILE_NOT_FOUND', detail: '缺少模型路径' }
+  }
+
+  try {
+    const backend = await loadTauriBackend()
+    const report = await backend.allowAssetPaths([filePath], 'parent-recursive')
+    const failure = report?.errors?.[0]
+    if (failure) {
+      // 后端把失败逐条放在 errors 里而不是抛错（批量调用不因一个坏路径全灭）
+      return { granted: false, code: failure.code, detail: failure.path }
+    }
+    return { granted: true }
+  } catch (error) {
+    const split = splitErrorCode(String(error?.message ?? error))
+    return {
+      granted: false,
+      code: split?.code ?? 'GRANT_FAILED',
+      detail: split?.detail ?? String(error?.message ?? error),
+    }
+  }
+}
+
 /** 供 UI 统一翻译错误：平台层抛出的错误码与后端一致 */
 export { describeError }
 

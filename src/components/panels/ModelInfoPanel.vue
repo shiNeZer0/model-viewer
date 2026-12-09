@@ -52,6 +52,24 @@
       <ul class="info-panel__list">
         <li v-for="resource in model.missingResources" :key="resource">{{ resource }}</li>
       </ul>
+      <!--
+        一步重试（设计文档 §8 #3）：最常见的失败原因就是打开时选了「仅文件本身」，
+        于是同目录/子目录里的 .mtl、.bin、贴图全在授权范围之外。
+        给一个按钮把目录补上并重开，比让用户自己去设置页猜要授权哪个目录好得多。
+      -->
+      <el-button
+        v-if="canRetry"
+        class="info-panel__retry"
+        type="primary"
+        size="small"
+        :loading="retrying"
+        @click="onRetryMissing"
+      >
+        授权所在目录并重试
+      </el-button>
+      <p v-else-if="!pathAccess" class="info-panel__retry-hint">
+        Web 预览无法按目录授权：请一次全选模型与它的贴图 / .bin / .mtl 文件后重新打开
+      </p>
     </el-alert>
 
     <el-divider content-position="left">尺寸与单位</el-divider>
@@ -118,13 +136,14 @@
 
 <script setup>
 import { Box3, Vector3 } from 'three'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 import { resolveFormatById } from '../../constants/formats.js'
+import { canRetryMissingResources } from '../../core/missingResources.js'
 import { describeCorner, describeDimensions } from '../../core/three/boundingBox.js'
 import { emptyStats } from '../../core/three/stats.js'
 import { DISPLAY_UNIT_IDS, LENGTH_UNITS } from '../../core/three/units.js'
-import { isTauri } from '../../platform/index.js'
+import { capabilities, isTauri } from '../../platform/index.js'
 import { useDisplayStore } from '../../stores/displayStore.js'
 import { useModelStore } from '../../stores/modelStore.js'
 import { formatBytes, formatCount } from '../../utils/format.js'
@@ -132,9 +151,37 @@ import { formatBytes, formatCount } from '../../utils/format.js'
 const model = useModelStore()
 const display = useDisplayStore()
 
+/**
+ * 重试交给上层编排（`useModelOpen.retryMissingResources`）：
+ * 面板只负责"要不要显示按钮"，不持有打开流程 ——
+ * 否则这里就得再拼一遍授权、加载、统计、提示的完整链路，与 Viewer 里那份重复。
+ */
+const emit = defineEmits(['retry-missing'])
+
 const stats = computed(() => model.stats ?? emptyStats())
 // Web 端拿不到绝对路径，只有「文件名::大小」的合成标识，标签需相应调整
 const sourceLabel = computed(() => (isTauri ? '路径' : '标识'))
+
+/* ----------------------- 缺失外部资源的一步重试（§8 #3） ----------------------- */
+/** 进行中的状态由上层回传（`retrying` prop），避免两处各存一份真相 */
+const props = defineProps({
+  retrying: { type: Boolean, default: false },
+})
+
+const pathAccess = computed(() => capabilities.pathAccess)
+
+const canRetry = computed(() =>
+  canRetryMissingResources({
+    pathAccess: pathAccess.value,
+    filePath: model.filePath,
+    missingCount: model.missingResources.length,
+    busy: props.retrying,
+  }),
+)
+
+function onRetryMissing() {
+  emit('retry-missing')
+}
 
 const unitOptions = computed(() => ({
   sourceUnit: display.sourceUnit,
@@ -203,6 +250,16 @@ const vertexText = computed(() => formatCount(stats.value.vertexCount))
   padding-left: 16px;
   font-size: 12px;
   word-break: break-all;
+}
+
+.info-panel__retry {
+  margin-top: 8px;
+}
+
+.info-panel__retry-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .info-panel__note {

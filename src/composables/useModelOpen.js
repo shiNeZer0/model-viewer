@@ -8,12 +8,15 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { describeLargeFileConfirm, shouldConfirmLargeFile } from '../core/fileSizeGuard.js'
+import { describeRetryOutcome } from '../core/missingResources.js'
 import { LoadCancelledError, createLoadToken, loadModel } from '../core/three/ModelLoader.js'
 import { collectModelStats } from '../core/three/stats.js'
 import {
   capabilities,
   describeError,
   ensureLocalPathConverter,
+  grantModelDirectory,
+  isTauri,
   openModelAtPath,
   openModelSources,
   subscribeModelDrop,
@@ -270,6 +273,50 @@ export function useModelOpen(engineRef) {
   }
 
   /**
+   * 外部资源缺失后的「一步重试」（设计文档 §8 #3）。
+   *
+   * 流程：补授权模型所在目录（`parent-recursive`）→ 重新打开同一个文件。
+   *
+   * 为什么必须**重开**而不是就地补加载：缺失资源清单是 loader 在加载过程中收集的，
+   * 已经上屏的模型其材质早已按"缺贴图"降级；就地补不会让这些材质恢复，
+   * 只有重走一遍加载才有意义。
+   *
+   * 为什么要**单独**补授权而不是复用 `settings.grantMode`：用户当初可能特意选了
+   * 「仅文件本身」，而这次的目的正是把目录补上 —— 跟着旧口径走等于什么都没做。
+   *
+   * @returns {Promise<{granted: boolean, remaining?: number}>} 供 UI 决定提示
+   */
+  async function retryMissingResources() {
+    // Web 预览拿不到绝对路径，也没有"补授权"这个概念
+    if (!isTauri || !model.filePath) {
+      const outcome = describeRetryOutcome({ granted: false, code: 'REOPEN_UNSUPPORTED' })
+      ElMessage({ type: outcome.type, message: outcome.message, duration: 6000 })
+      return { granted: false }
+    }
+
+    const result = await grantModelDirectory(model.filePath)
+    if (!result.granted) {
+      const outcome = describeRetryOutcome(result)
+      ElMessage({ type: outcome.type, message: outcome.message, duration: 6000 })
+      return { granted: false }
+    }
+
+    try {
+      const handle = await openModelAtPath(model.filePath)
+      await openFromSources(handle)
+    } catch (error) {
+      ElMessage.error(describeError(error))
+      return { granted: true }
+    }
+
+    // 重新加载之后才看得到真实结果：仍有缺失说明资源不在该目录下
+    const remaining = model.missingResources.length
+    const outcome = describeRetryOutcome({ granted: true, remaining })
+    ElMessage({ type: outcome.type, message: outcome.message, duration: 6000 })
+    return { granted: true, remaining }
+  }
+
+  /**
    * 适配视图：把相机拉到能完整看到模型的距离。
    *
    * 用平滑过渡，与「重置视图」和层级树「聚焦」保持一致 —— 这三者都是**用户主动**的
@@ -282,5 +329,12 @@ export function useModelOpen(engineRef) {
     engineRef.value?.fitToObject(undefined, { animate: true })
   }
 
-  return { openViaDialog, openPath, registerDropTarget, cancelLoading, fitView }
+  return {
+    openViaDialog,
+    openPath,
+    registerDropTarget,
+    cancelLoading,
+    fitView,
+    retryMissingResources,
+  }
 }
