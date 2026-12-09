@@ -630,6 +630,22 @@ assets/hdr/
 【验证】`pnpm test` **524/524（45 文件）**、`scripts/diagnose-sfc.cjs` 15/15、`pnpm build` 成功；未跑 cargo test（零 Rust 改动）。
 
 【未提交】改动 6 个文件（README / docs/设计文档.md / 两个面板 / 删除 favicon.svg / PROJECT_MEMORY.md）+ 仍 untracked 的 `threejs-reference/`。等用户指示是否提交。
+- [2026-12-09 15:32] [工作记录] 已提交并推送：远端 101cb37（布局修复 / 文档回填 / 记忆同步 三提交） — model-viewer 收尾轮的改动**已提交并推送**。远端 **origin/main = 101cb37**，本地与远端哈希双向一致（`git rev-parse HEAD` 与 `git ls-remote origin refs/heads/main` 都是 101cb373f66d94ebc27b9701c80890623e9c52ee），`git status -sb` 显示 `main...origin/main` 且无 ahead/behind，工作区仅剩 untracked 的 `threejs-reference/`。
+
+【四个提交（按职责拆分）】
+- `e1113d6` `fix(layout):` 模型信息页与显示页补齐防裁切保护（2 文件：ModelInfoPanel.vue + DisplayPanel.vue，32 行插入）
+- `bded2d9` `docs:` 修正过期陈述、补齐 README 功能清单，并新增 §46（3 文件：README.md、docs/设计文档.md、delete public/favicon.svg，98 增 21 删）
+- `101cb37` `chore(memory):` 同步项目记忆（1 文件，依仓库惯例受控文件单独提交，前例 b972be4 / 5cf1ad5）
+
+【拆分理由】布局修复是**代码行为改动**，文档与 README 是**说明性回填**，记忆是受控文件；三者回滚面完全不同，故不合并成一个提交。删除 `public/favicon.svg` 归入 docs 提交（它与 §32.1 的文档修正同属"清理模板遗留"，且无代码引用）。
+
+【提交手法】三条长中文提交信息均写成临时文件后 `git commit -F`（消息文件放 `.git/` 下避免污染工作区，提交完已删除）—— 这是既有教训"PowerShell 下 `git commit -m` 传含引号的长中文信息会被误解析成 pathspec"的延续做法。
+
+【推送】会话策略已是 danger-full-access，`git push` 直接成功，**不需要也不应再请求升级**；预设 `GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20'` 避免交互卡住。
+
+【提交后复验】`pnpm test` **524/524 通过（45 文件）**、`scripts/diagnose-sfc.cjs` 15/15 通过。未跑 cargo test（零 Rust 改动）。
+
+【仍待办】`threejs-reference/`（24 个文件参考包）仍未被跟踪，是否入库未定；B 组 4 个功能缺口与 §29.4 性能基准数字均未动（详见设计文档 §46.6）；§46.5 的矮窗口滚动验收只能真机做。
 
 ## 经验教训 Lessons Learned
 
