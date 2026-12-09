@@ -726,6 +726,24 @@ assets/hdr/
 【只剩真机】① §29.4 性能基准数字（素材 `benchmark-models/large-100352.stl` / `large-399618.stl`，流程见 §29.1，含「复制性能快照」）；② 装 `ModelViewer_0.1.0_x64-setup.exe`（16.26 MB）后验证 7 种扩展名双击打开与单实例转交；③ 各节 §46.5 / §47.5 / §48.4 / §45.5 的人工确认项。
 
 【未决】`threejs-reference/`（24 文件参考包）仍 untracked，是否入库未定。
+- [2026-12-09 16:05] [工作记录] 首份真机性能快照暴露快照工具三处缺陷（已修）：三角面=1、pass 名变乱码、缺阴影字段 — 用户的第一份真机性能快照（2026-12-09）**暴露了快照工具自身的三个缺陷**，数据不能当基准。已修（提交 `927eee4` + 文档 `4cd249b`，已推送，远端 6669861）。
+
+【三个缺陷（都是"测量工具"，不是"被测性能"）】
+1. **`三角面=1｜drawCall=1`（最严重）**：`renderer.info.autoReset` 默认 `true`，而 three 在每次 `renderer.render()` **开始时**就重置计数（`WebGLRenderer.js:1702`）。后处理一帧要调多次 render（RenderPass + 每个通道的 FullScreenQuad + OutputPass），于是 info 只剩**最后一个全屏 pass** 的数字 —— 一个全屏三角形正好 1 面 1 次 draw。**修法**：构造时 `info.autoReset = false`，`renderFrame()` 整帧开始处手动 `reset()`。three 官方文档明说有多个 render pass 时应自行管理重置。
+2. **`生效 pass=Ml → e → jl`**：`describe()` 用 `pass.constructor.name`，生产构建压缩类名后变乱码；而 three 自带的 `RenderPass`/`ShaderPass`/`OutputPass` **本身不设 `name`**（查过 `Pass.js` 基类与各子类），连回退都没有。**修法**：`PostFx` 新增 `passLabels` Map，组装时补稳定名（内置补 `RenderPass`/`OutputPass`，通道用其自写的 `mv-postfx-*`）；`describe` 取 `pass.name || passLabels.get(pass) || constructor.name`。
+3. **快照缺阴影字段**：`getPerfSnapshot()` 一直返回 `shadow: { enabled, autoUpdate, lightCasts, catcher }`，但 `formatPerfSnapshot()` **从未打印**。**修法**：新增 `describeShadow()`，一行给"开/每帧重算/主光投影/接收面"四项；`每帧重算` 应恒为"否"，变成"是"即回归。
+
+【关键教训：用户给的第一份基准数据，先怀疑工具再怀疑性能】
+看到 `三角面=1` 这种明显不合理的数字时，正确顺序是**先验证采集链路**，而不是拿它去分析性能。三个缺陷都属于"数据看起来正常、格式也没错、但语义完全错"的类型——如果不核对，会把一份全屏三角形的开销当成模型开销写进 §29.4 当基准，之后所有"优化前后对比"都建立在错数据上。
+
+【产物级验证的做法（值得复用）】修复后不只看单测，还去 `dist` 里 `Get-Content -Raw` + `IndexOf` 抽取片段，确认 `mv-postfx-bloom` / `mv-postfx-saturation` / `mv-postfx-gtao` 这些**模板字符串在压缩后仍是字面量**。守卫类修复必须验产物，因为单测跑的是未压缩源码。
+
+【既有测试的预期变化】`postfx.test.js` 里断言 `describe().passes` 名字的那条从 `['RenderPass','ShaderPass','OutputPass']` 改为 `['RenderPass','mv-postfx-saturation','OutputPass']`。这不是"为让测试变绿而改断言"，而是修复本身的语义变化——它证明了"不再依赖 constructor.name"。
+
+【验证】`pnpm test` **577/577（49 文件）**、`diagnose-sfc.cjs` 15/15、`pnpm build` 成功；未跑 cargo test（零 Rust 改动）。
+
+【给用户的重新采集步骤（§49.6）】重新构建 → 打开 `large-100352.stl` → `F` → `I` → 静置 5 s 复制快照 → `T` 转盘再复制 → 换 `large-399618.stl` 重复 → 四份贴回。
+**判断新数据可信的两条硬指标**：① `三角面` 必须等于真实面数（100,352 / 399,618），**不是 1**；② `生效 pass` 必须是可读名字。这两条不满足就说明跑的还是旧前端（需 `Ctrl+F5` 或重新构建）。
 
 ## 经验教训 Lessons Learned
 
@@ -1316,6 +1334,26 @@ expect(b).toBeGreaterThan(a)
 【4｜这条守卫测试的文件依赖】`useModelOpen.wiring.test.js` 同时读取 `useModelOpen.js` 与 `ModelInfoPanel.vue` 的源码（`readFileSync` + `fileURLToPath(new URL(...))`）。跨文件断言"面板只发事件"时必须把两个文件都读进来，否则只能验证一半。
 
 【适用范围】vitest 为 node 环境、目标模块依赖 WebGL/DOM/Element Plus 而无法实例化时的编排逻辑验证（本项目 `ViewerEngine.wiring.test.js` 是同一套手法的先例）。
+- [2026-12-09 16:05] [经验教训] 用户交回的基准数据要先核对工具：三角面=1 这类自相矛盾值指向统计缺陷而非性能 — 处理"用户交回的基准/统计数据"时的判据（model-viewer 首份性能快照那次）：
+
+【1｜先怀疑工具，再怀疑被测对象】用户贴回一份格式完整、字段齐全的数据时，第一反应不该是"分析这些数字"，而是**核对其中有没有自相矛盾的量**。本轮 `三角面=1｜drawCall=1` 就是那种一眼不对的值：任何真实模型都不可能 1 个三角面。顺藤摸瓜查出的是 three 的 `info.autoReset` 语义陷阱，而不是性能问题。**如果不核对就写进基准，后续所有"优化前后对比"都建立在错数据上。**
+
+【2｜可复用的核对清单（看一份渲染性能数据时）】
+- `三角面` 是否等于模型的真实面数？（不等于就是统计口径问题）
+- `drawCall` 是否小到不可能？（1~5 次通常意味着只统计到了全屏 quad）
+- 名称类字段（pass 名、通道名、模块名）是否是**可读字符串**？（压缩后的类名如 `Ml`/`e`/`jl` 说明靠了 `constructor.name`）
+- 文档里承诺要打印的字段，实际打印了吗？（`getPerfSnapshot` 返回了 `shadow`，`formatPerfSnapshot` 却没输出）
+- 计数型数据（FPS、累计帧）与"循环状态"是否自洽？
+
+【3｜three 的 `info.autoReset`：多 render pass 场景必须手动管理】默认 `true`，且 three 在**每次 `render()` 开始时**重置——不是结束时。因此"一帧内调用多次 render"（后处理、多相机、shadow map）后，`info` 里只剩**最后一次**的数字。正确做法（three 文档原话）：`renderer.info.autoReset = false` + 在整帧开始处自己调 `info.reset()`。
+
+【4｜`constructor.name` 永远不能用作展示名或持久化标识】生产构建会压缩类名。可靠做法：在**构造/组装时**写下稳定字符串（`pass.name = 'mv-postfx-xxx'`），或用一个 `Map<instance, label>` 旁挂；读取时"实例自身 name → 旁挂标签 → constructor.name"三级回退。**劣势侧证**：three 自带的 `RenderPass`/`ShaderPass`/`OutputPass` 都不设 `name`，所以内置 pass 必须由使用方补标签。
+
+【5｜守卫类修复必须验产物，不能只跑单测】单测跑的是**未压缩源码**，`constructor.name` 在测试里天然正确，根本测不出生产环境的问题。做法：修复后 `pnpm build`，再 `Get-Content dist/assets/*.js -Raw` + `IndexOf` 抽取片段，确认关键字符串（如 `mv-postfx-`）在压缩后仍是字面量。
+
+【6｜为让测试变绿而改断言，只在"语义确实变了"时成立】本轮把 `describe().passes` 的断言从 `['RenderPass','ShaderPass','OutputPass']` 改成 `['RenderPass','mv-postfx-saturation','OutputPass']` —— 这是"不再依赖 constructor.name"这一修复的**直接体现**，属于预期变化。判断标准：改动后的断言是否**更能描述正确行为**；若只是为了迁就实现，那就是在掩盖问题。
+
+【适用范围】任何"用户/外部系统回传的基准数据、监控指标、统计报表"的首次接入；尤其当数据来源与测量工具是本项目自己写的代码时。
 
 ## 行动指南 Action Guide
 
