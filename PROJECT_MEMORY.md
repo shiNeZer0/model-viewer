@@ -571,6 +571,65 @@ assets/hdr/
 【验证】反向验证（先复现）：临时撤掉修复 → 2 个测试变红，精确复现根因，随后已还原；定向测试 4/4 通过；全量 `pnpm test` **524/524（45 文件，此前 520）**；`scripts/diagnose-sfc.cjs` 15/15；`vite build` 成功（大 chunk 警告为既有、与本次无关）。
 
 【待真机确认】打开带动画模型（GLB/FBX）→ 播放 → 时间轴滑杆与 `当前 / 总长` 应持续前进；暂停即停；拖动仍可定位。
+- [2026-10-14 11:34] [工作记录] 已提交并推送：远端 b972be4（三提交：文件关联描述 / 动画时间轴修复 / 记忆同步） — model-viewer：动画时间轴修复 + 文件关联描述精简**已提交并推送**。**远端 origin/main = b972be4**（本地与远端一致、`0/0` 无 ahead/behind、工作区干净；`git ls-remote` 与 `git rev-parse HEAD` 双向比对哈希一致）。
+
+【三个提交】
+- `853d467` `chore(bundle):` 文件关联类型列描述精简为「三维模型」（2 文件：`src-tauri/tauri.conf.json` + `docs/设计文档.md` 的 L1124 安装包关联行）
+- `84d89b3` `fix(animation):` 修复播放动画时时间轴不动 —— 引擎漏接 `onAnimationTick`（3 文件：`ViewerEngine.js` + 新增 `ViewerEngine.wiring.test.js` + `docs/设计文档.md` 的 L868 回写链路修复行）
+- `b972be4` `chore(memory):` 同步项目记忆（1 文件，依仓库惯例受控文件单独提交，前例 `5cf1ad5`/`a099dee`）
+
+【拆分要点：同一文件跨两个主题 → 按 hunk 拆】`docs/设计文档.md` 同时被两个主题修改（L1124 属文件关联、L868 属动画修复）。做法：先 `git checkout --` 把该文件整体还原到 HEAD，再按主题**逐行重新写入**并分别 `git add`，最后用 `git show` 与 `git diff --cached` 核对两个提交各只含自己那一行，确认无交叉重复。**结论：只有"文件级"交叉才需要放弃拆分；hunk 级交叉是可以拆干净的。**
+
+【提交后复验】重跑全量 `pnpm test`：**524/524 通过（45 文件）**；提交 1 此前已验证 `tauri info` 正常解析 + `cargo test` 48/48。
+
+【遗留（均非缺陷）】① 动画时间轴修复**待真机确认**：打开带动画 GLB/FBX → 播放 → 时间轴与「当前 / 总长」应持续前进、暂停即停、拖动仍可定位；② 文件关联描述**需下次打包安装才可见**（按用户选择未手动改注册表，当前已安装版本仍是旧长描述）；③ `productName` 改名副作用仍待下次装包时发生：安装目录变为 `%LOCALAPPDATA%\ModelViewer\`，旧的 `三维模型查看器` 目录残留、需手动卸载一次。
+- [2026-12-04 17:07] [工作记录] threejs 灯光/环境/后处理实现分析与复用提示词 — 应要求分析了本项目 threejs 灯光/环境/后处理的实现并产出一份可移植提示词（已交付用户）。实现要点：① 灯光 = 三点平行光(key/fill/rim,球坐标方位/仰角/半径) + HemisphereLight，关灯用 intensity=0 而非 visible=false（避免 program cache key 的 numDirLights 变化触发全材质重编译）；阴影仅主光，shadowMap.autoUpdate=false + 脏标记按需重渲，fitShadowCamera 按包围球适配正交阴影相机。② 环境 = EnvironmentManager：程序化 128×64 三段色等距柱状 DataTexture → PMREM（gradient/room(RoomEnvironment,sigma 0.04)/none/imported/builtin），缓存键(source+三色+文件名)不变不重做 PMREM，异步竞态用"URL 仍是当前选择"保护，未就绪退化为渐变防黑屏。③ 后处理 = PostFx 可插拔通道接口 {id,label,order,defaultEnabled,heavy,defaultSettings,ranges,create,update,isIdentity,describe,dispose}，通道序 outline(10)→gtao(20)→bloom(30)→dof(40)→grade(80)→saturation(90)→OutputPass；双路径(composer/直渲)+HalfFloat samples=4 MSAA+恒等跳过；色调映射默认 neutral；低性能模式关 heavy 通道+降 MSAA+像素比 1。核心文件：src/core/three/{lighting,environment,postfx,postfx/*,stage,ViewerEngine}.js、src/constants/presets/lightingPresets.js、src/stores/lightingStore.js。
+- [2026-12-04 17:10] [工作记录] threejs-reference 参考代码包已交付 — 应要求把 threejs 灯光/环境/后处理相关代码整理为可移植参考包：`E:\AI-Coding\model-viewer\threejs-reference\`（22 个源码文件按原目录结构复制 + PROMPT.md 复现提示词 + README.md 文件清单与移植注意）。清单：core/three/{lighting,environment,postfx,postfx/*,stage,perfMode,renderLoop,lightGizmos}.js、constants/{presets/lightingPresets,builtinEnvironments}.js、stores/{lightingStore,postfxStore}.js、三个测试文件。ViewerEngine.js 仅作接线参考（依赖未包含的模型加载等模块）；lightingStore/postfxStore 依赖原项目 platform/storage 与 utils/error-messages.js（未包含，移植时接自己的存储层）。
+- [2026-12-09 15:26] [工作记录] model-viewer 全项目未完成项审计（四类清单 + 验证基线） — 【审计轮，未改任何代码】对 model-viewer 做"还有哪些没完成"的清点，结论按四类归档（均已用工具核实，非推断）：
+
+【验证基线（本轮实跑，全绿）】`pnpm test` 524/524（45 文件）、`cargo test` 48/48、`scripts/diagnose-sfc.cjs` 15/15、`pnpm build` 成功。注意：vitest/build 在受限沙箱下会因 esbuild 启动子进程报 `spawn EPERM`，需 danger-full-access 才能跑（本次会话策略已放宽）。
+
+【一｜代码缺口：设计文档承诺但未落地（4 项）】
+1. 超大文件事前确认：全项目 grep `warnFileSizeMB` **零匹配**，`useModelOpen.js` 打开前无体积确认（只有进度条与"取消"）。文档 §8 #5、§6 L376 均写了默认 200MB 要事前 `el-message-box` 确认。
+2. 「授权该目录…」一步重试：`ModelInfoPanel.vue:45` 只把 missingResources 列成 `<li>`，**无重试按钮、无重授权逻辑**；`platform/index.js` 无对外重授权入口。文档 §8 #3、§10.2、§22 M5 行都承诺过。
+3. `scan_supported_files`（拖入目录展开）：`src-tauri/src/` 无该命令；`platform/index.js:151` 拖放只处理文件路径。文档标 Phase 6 可选，至今未做也未正式放弃。
+4. FBX/OBJ/PLY/3MF 无字节级进度：`formatLoaders.js` 各处直接 `loadAsync(url)` 未传 onProgress；只有 STL 与 glTF 接 `onFileProgress`（§20.2 第 3 条自认过）。
+（§33.4 的 LoadingOverlay CSS 淡出、入场动画设置开关属"明确未做、已声明可单独一轮"，不算欠账。）
+
+【二｜布局遗留（最该先补，与你早先定案一致）】实测三面板对照：
+- LightingPanel：height:100% ✅ / overflow-y ✅ / max-height:calc(100vh-130px) ✅ / `> * {flex-shrink:0}` ✅
+- ModelInfoPanel、DisplayPanel：**缺 max-height 兜底 + 缺 `> * {flex-shrink:0}`**。两者子项含 `el-alert`/`el-card`，已查 element-plus dist CSS 确认 `.el-alert{overflow:hidden}`、`.el-card{overflow:hidden}` → 同型静默裁切风险成立。
+
+【三｜文档漂移 5 处】①§45.6 仍称 assets/hdr 未被跟踪、等用户确认加 .gitignore，实际 `.gitignore:33` 的 `assets/hdr/` 在**同一提交 b4bda58** 就加了（自相矛盾）；②§31.4 仍说适配视图 F / 层级树聚焦是瞬时，实际已改平滑（§42.2 才对）；③安装包路径过期 3 处（§29 L1195/L1216、§32 L1319）+ README:134，都写 `三维模型查看器_0.1.0_x64-setup.exe`（4.3/5.72 MiB），实际 `ModelViewer_0.1.0_x64-setup.exe` 16.26 MB；④README 功能清单漏阴影、GTAO/泛光/景深/描边/调色、低性能模式、性能快照、内置 8 张全景 HDR，L56 后处理仍停在"色调映射+曝光+饱和度"；⑤`public/favicon.svg` 模板遗留、仍被跟踪、全项目无引用。
+
+【四｜只能真机做】§29.4 性能基准数字（10 万/40 万面 FPS + 性能快照文本）**仍完全空白**，且现多了阴影+GTAO 固定开销，§36.6/§37.6 的"开销多大"条目都挂在这一项；§45.5 内置全景能否真取到、§45.8 竞态修复后连切是否稳、84d89b3 动画时间轴修复，均待确认。
+
+【工作区】未提交：`threejs-reference/`（24 文件，参考包，是否入库未定）+ `PROJECT_MEMORY.md` 修改；main 与 origin/main 一致（b972be4）。
+- [2026-12-09 15:29] [工作记录] 模型信息页/显示页补齐防裁切保护 + 文档漂移全修 + README 功能清单补齐（未提交） — model-viewer 收尾轮（用户说"动手"，按审计清单的 A 组执行，未提交 git）。**这一步把记忆里挂了三轮的布局待办真正关掉了。**
+
+【1｜补完两个面板的防裁切保护（核心产出）】
+`ModelInfoPanel.vue` 与 `DisplayPanel.vue` 各加两件，与 `LightingPanel.vue` 对齐：
+- `max-height: calc(100vh - 130px)`（与祖先无关的兜底；顶栏 52 + 状态栏 30 + 标签页头约 48）
+- `> * { flex-shrink: 0 }`（子项不收缩，溢出只由面板这一个滚动容器负责）
+- 并补上"双保险"注释，理由同光照页：不必依赖祖先高度链。
+**风险条件已实证**：从 `node_modules/element-plus/dist/index.css` 查到 `.el-alert{overflow:hidden}`、`.el-card{overflow:hidden}`，所以子项被 flex 压缩时会静默裁切且滚不到（ModelInfoPanel 有 3 处 el-alert，DisplayPanel 有 1 处）。
+
+【2｜文档漂移全部修正】
+- §45.6 改为"已解决"（`.gitignore:33` 的 `assets/hdr/` 早在同一提交 b4bda58 就加了）；
+- §31.4 改写为"已全部落地，见 §42"（适配视图 F 与层级树聚焦都已是平滑）；
+- 安装包 4 处（§29.1、§29.4、§32.2、README「计划中」）→ `ModelViewer_0.1.0_x64-setup.exe` / 16.26 MB，并补一句体积上涨的两个原因（productName 改名 + 内置 22.2 MB HDR）；
+- §32.1 favicon 条目改为"已删除"。
+- **澄清一条容易继续传错的事实**：`productName` 只改**安装目录名与安装包文件名**，**不改 exe 名**——exe 由 Cargo 包名决定，仍是 `model-viewer.exe`（本项目未配 `mainBinaryName`）。
+
+【3｜删掉 public/favicon.svg】index.html 与 src/ 零引用（模板遗留），已 `Remove-Item`，并同步清了 `dist/favicon.svg`；重新 build 后 `dist/` 只剩 `favicon.png`。
+
+【4｜README 功能清单补齐】原来停在后处理只有色调映射+曝光+饱和度的年代。补：M1 加「阴影」「可插拔后处理通道（描边/GTAO/泛光/景深/调色/饱和度，恒等跳过）」「低性能模式」「性能快照」；M3 环境贴图来源由三种改五种（含内置 8 张全景与导入 .hdr/.exr）；界面节补"适配视图 F、层级树聚焦也已平滑"；M6 标题与「计划中」按第 7 项真实进度改写。
+
+【5｜新增设计文档 §46】记录本轮：46.1 两面板 CSS 对照表 + 为什么必须补；46.2 文档修正 4 处；46.3 README 补齐；46.4 验证结果；46.5 仍需真机确认（矮窗口下两页能否滚到最后一行、拖滑块不撑横向滚动条）；46.6 **明确列出本轮没做的 5 项**（warnFileSizeMB、授权该目录重试、scan_supported_files、四格式字节级进度、§29.4 性能数字），避免以后被误认为已做。
+
+【验证】`pnpm test` **524/524（45 文件）**、`scripts/diagnose-sfc.cjs` 15/15、`pnpm build` 成功；未跑 cargo test（零 Rust 改动）。
+
+【未提交】改动 6 个文件（README / docs/设计文档.md / 两个面板 / 删除 favicon.svg / PROJECT_MEMORY.md）+ 仍 untracked 的 `threejs-reference/`。等用户指示是否提交。
 
 ## 经验教训 Lessons Learned
 
@@ -1084,25 +1143,53 @@ materialProperties.environment = ( material.isMeshStandardMaterial || material.i
 【3｜`?.()` 的代价：把"接线错误"降级成"无错误"】可选链适合"调用方可能没提供"，但**不适合**"组件一定会提供、只是忘了接线"（本例 ModelCanvas 一定会传）。此时静默失败比崩溃更难查——建议在新增任何回调时，同时加一条"三集合包含关系"的守卫测试。
 
 【4｜无法实例化的模块，用源码扫描做守卫测试】本项目 vitest 为 `node` 环境（无 WebGL），引擎无法实例化。可行的替代：读源文件 + 正则抽取上述三集合，断言包含关系。**必须做反向验证**（临时撤掉修复，确认测试变红）——否则守卫可能空转（例如正则没匹配到任何东西，测试照样绿）。本例撤掉修复后 2 例变红，证明守卫真的能抓。
+- [2026-10-14 11:34] [经验教训] PowerShell 下 git commit -m 传含引号的长中文信息会误报 pathspec；改用 git commit -F 文件 — 在 Windows + PowerShell 下用 `git commit -m` 传**含引号的长中文提交信息会失败**，且报错极具误导性。
+
+【现象】`git commit -m "...描述的文本来自注册表 ProgID..."`（内嵌中文引号「」""）→ 报 `error: pathspec '类型列显示的文本来自注册表 ProgID 的默认值，在 Tauri 里由' did not match any file(s) known to git`。原因：PowerShell 把信息里的引号当成**结束/开始引号**，于是后半截被当作路径参数交给 git，git 就按 pathspec 解析。注意报错说的是"路径不存在"，**完全看不出是引号问题**，容易误判成"暂存区状态不对"。
+
+【可复用做法】长中文 + 含引号的提交信息，**写成临时文件后用 `git commit -F <文件>`**（消息文件放 `.git/` 下避免污染工作区，提交完删除）。短信息、无引号时 `-m` 才安全。
+
+【本次拆分提交的配套手法】同一文件跨两个主题时按 hunk 拆：`git checkout -- <文件>` 整体还原到 HEAD，再按主题逐行重新写入、分别 `git add`；用 `git show <commit> -- <文件>` 与 `git diff --cached -- <文件>` 核对两个提交各只含自己那一行。**不要因为"文件级交叉"就放弃拆分——hunk 级交叉能拆干净。**
+- [2026-12-04 17:10] [经验教训] 整理参考代码包的经验：保持原目录结构 + 注明依赖边界 — 把代码整理成"提交给另一个 agent 复用"的参考包时：① 按原目录结构复制，import 路径才不会破坏，README 里给文件清单+职责表；② 明确标注依赖边界——哪些文件依赖本项目特有层（如 storage/error-messages）、哪些仅作接线参考（依赖未包含模块），避免接收方误以为可直接运行；③ 提示词与代码放同一文件夹，agent 先读提示词再读实现；④ three 版本差异要提醒（OutputPass 需 r152+、HDRLoader r180+ 替代 RGBELoader）。
+- [2026-12-09 15:26] [经验教训] "还有哪些没完成"的体检方法：承诺条款转 grep 词、记忆项回代码复核、文档用 git 对账 — 给 model-viewer（或同类 Tauri+Vue+three 项目）做"还有哪些没完成"的体检时，这套判据可复用：
+
+【1｜"文档说了"不等于"代码做了"：承诺类条款要 grep 关键词实证】本项目最靠得住的线索不是 TODO 注释（全项目 src 与 src-tauri 里 TODO/FIXME **零匹配**），而是设计文档里写成**承诺**的句子。做法：把 §8 边界情况表、§5.x 接口契约、里程碑表里的动词短语变成 grep 词（如 `warnFileSizeMB`、`scan_supported_files`、`授权该目录`），命中数为 0 即缺口。本轮 4 个代码缺口全部靠这种方式挖出来，纯读文档看不出来。
+
+【2｜"已记录为待办"的项要回到代码复核，不能信记忆】PROJECT_MEMORY 里挂着"ModelInfoPanel/DisplayPanel 尚缺 flex-shrink"，我没有直接采信，而是逐面板比对四件套（height:100% / overflow-y:auto / max-height 兜底 / `> * {flex-shrink:0}`），结论确实是缺——**记忆记载 + 代码复核两步都要做**，否则可能报已经修好的旧账。
+
+【3｜判断"缺 flex-shrink 会有什么后果"要看子元素是否有 overflow:hidden】不是所有缺 flex-shrink 的容器都会出问题，风险条件 = **固定高度 flex 列容器 + 子项自带 overflow:hidden**。本项目实测 `el-alert{overflow:hidden}`、`el-card{overflow:hidden}`（从 `node_modules/element-plus/dist/index.css` 里查证），所以这两个面板风险成立；若子项只是纯文本则不会静默裁切。
+
+【4｜文档"待用户决定"的条目会随时间自行过期，要拿 git 历史对账】§45.6 说 assets/hdr 未被跟踪、等确认加 .gitignore，实测 `.gitignore:33` 已有该规则，且与文档同属提交 b4bda58——**同一次提交里既做了又写了"还没做"**。查法：`git show <commit> --stat` + `git check-ignore -v <path>` 双向确认，别只看文档文字。
+
+【5｜改名类变更会连带过期一批文档引用】productName 改 ASCII 后，文档与 README 里的安装包路径/体积共 4 处过期（`三维模型查看器_0.1.0_x64-setup.exe` → `ModelViewer_0.1.0_x64-setup.exe`，4.3/5.72 MiB → 16.26 MB）。可复用检查项：**凡是"具体产物文件名 + 体积"写进文档的地方，改名或加内置资源后都要重扫**。
+
+【6｜验证基线先跑再下结论】本轮先跑 pnpm test / cargo test / diagnose-sfc / pnpm build 四项全绿，才敢说"不是坏了而是没做"。注意环境约束：vitest 与 vite build 在受限沙箱下 `spawn EPERM`（esbuild 启动子进程被拒），需 danger-full-access；受限沙箱下只能跑纯 node 脚本（如 diagnose-sfc.cjs）。
+
+【适用范围】任何"接手旧项目/阶段性体检"的清点任务；不适用于只需回答单一 bug 的场景。
 
 ## 行动指南 Action Guide
 
-- [2026-09-17 08:46] [行动指南] 侧栏布局定案（单列 + 面板自滚 + 子项不收缩）与待办：另两个面板尚缺 flex-shrink/兜底保护 — model-viewer 侧栏布局的**已定决策与待办**（用户通过选项明确，后续不要自行扩大或改变方向）：
+- [2026-09-17 08:46] [行动指南] 侧栏布局定案（单列 + 面板自滚 + 子项不收缩）—— 四个面板已全部对齐，待办已关闭 — model-viewer 侧栏布局的**已定决策**（用户通过选项明确，后续不要自行扩大或改变方向）：
 
-已定决策：
+【已定决策】
 - 侧栏保持**单列**布局，不加宽、不做两列平铺、不改为全屏抽屉/独立设置页。
 - 内容超出时**由面板自身滚动**（不是页面滚动）。
 - flex 容器约定：**子项不参与收缩**（`.panel > * { flex-shrink: 0 }`），溢出只由面板这一个滚动容器负责。
+- 每个面板自带与祖先无关的兜底：`height:100%` + `max-height: calc(100vh - 130px)`（顶栏 52 + 状态栏 30 + 标签页头约 48）+ `overflow-y:auto`。
 
-已落地（compose 顺序即修复演进）：
-1. `Viewer.vue`：`.el-tab-pane{height:100%}` + `.el-tabs__content{overflow-y:auto}`（commit c3c4227）；
-2. `LightingPanel.vue`：`height:100% + max-height: calc(100vh - 130px) + overflow-y:auto`（commit 2343ce8）；
-3. `LightingPanel.vue`：`> * { flex-shrink: 0 }` + `LightSourceEditor.vue` 卡片本身 `flex-shrink: 0`（commit 512ced8，修三张光源卡片被压缩导致的静默裁切）。
+【演进（compose 顺序即修复历史）】
+1. `Viewer.vue`：`.el-tab-pane{height:100%}` + `.el-tabs__content{overflow-y:auto}`（c3c4227）；
+2. `LightingPanel.vue`：`height:100% + max-height + overflow-y:auto`（2343ce8）；
+3. `LightingPanel.vue`：`> * { flex-shrink: 0 }` + `LightSourceEditor.vue` 卡片 `flex-shrink: 0`（512ced8，修三张光源卡片被压缩的静默裁切）；
+4. **`ModelInfoPanel.vue` 与 `DisplayPanel.vue` 已补齐同样两件**（`max-height` 兜底 + `> * { flex-shrink: 0 }`），见设计文档 §46.1。**至此四个面板全部对齐，原待办已关闭。**
 
-待办（需用户点头再做，不要擅自扩大改动面）：
-1. 扫描已确认 **ModelInfoPanel 与 DisplayPanel 同样缺少 `flex-shrink: 0` 保护**（两者都是固定高度 flex 列容器且含 `overflow:hidden` 的子元素），存在与光照页相同的潜在裁切风险；已向用户提出，等其确认后再补这一行。
-2. 这两个面板也**尚未**加 `max-height: calc(100vh - 130px)` 这层与祖先无关的兜底。
-3. 若再报"内容缺失/看不到"，先让用户 `Ctrl+F5` 强刷（旧 bundle 会看到修复前状态），再按 lessons 条目的两个判断法定位是 A（高度链）还是 B（flex 收缩）。
+【为什么子项必须不收缩（判据，可复用）】风险条件 = 固定高度 flex 列容器 + **子项自带 `overflow:hidden`**。本项目实证 `.el-alert{overflow:hidden}`、`.el-card{overflow:hidden}`（查 `node_modules/element-plus/dist/index.css`）。子项被压缩后超出部分会被组件自己的 overflow 静默裁切，既看不到也滚不到。
+
+【排查顺序（再报"内容缺失/看不到"时）】
+1. 先让用户 `Ctrl+F5` 强刷 —— 旧 bundle 会看到修复前状态；
+2. 判断是 A（高度链断了，百分比高度退化成 auto）还是 B（子项被 flex 压缩）—— A 看 `max-height` 兜底是否生效，B 看 `flex-shrink: 0` 是否存在。
+
+【仅剩的验收项（只能真机）】矮窗口（800×600 或更小）下模型信息页 / 显示页能否滚到最后一行；出现滚动条后拖滑块不应撑出横向滚动条。
 - [2026-09-17 09:40] [行动指南] 界面布局与控件定案：动画控制条悬浮底部（图标按钮并排）、信息 HUD 悬浮左上角（透明度 0.3、无模型不渲染、快捷键 I） — model-viewer 界面布局与控件的用户定案（2026-09，按用户明确要求调整，后续不要改回）：
 
 【动画控制】悬浮在渲染区底部的控制条（components/viewer/AnimationBar.vue）：片段选择 + 播放·暂停 + 停止 + 时间轴 + 倍速 + 循环模式 + "已播完"标记；**仅在模型含动画时出现**；事件名与原侧栏面板一致，所以 Viewer.vue 处理函数无需改动。**原「动画」标签页已删除**（AnimationPanel.vue 已删）。
@@ -1196,6 +1283,26 @@ materialProperties.environment = ( material.isMeshStandardMaterial || material.i
 【复用要点】① 见到 `grantWrite(<workspace>)` / `SetNamedSecurityInfoW failed` 先想到**目录权限**，别去折腾 registry 或代理；② 脚本必须不受限运行，且**一次调用**即完成诊断+修复，不要拆成两次；③ 本项目的 `-Out` 不要放在技能资源目录（技能卸载即删）。
 
 【同类经验（本会话已确认）】vitest / vite / cargo 拉新依赖 / `pnpm tauri build` / `git push` 在受限沙箱下都需 `sandbox_permissions: danger-full-access`：vitest 与 vite 是子进程命名管道限制（`spawn EPERM`），git push 是 ssh 经 `sh.exe` 包装（`couldn't create signal pipe`）。纯本地 git 命令与 `node scripts/diagnose-sfc.cjs` 不需要放宽。
+- [2026-12-09 15:26] [行动指南] model-viewer 收尾待办：A 组布局与文档已完成；剩 4 个功能缺口待拍板 + 性能基准仍空白 + 改动未提交 — model-viewer 收尾待办（截至 2026-12-09 收尾轮之后）。**A 组已完成，本条目只剩 B/C/D 三组。**
+
+【A｜已完成（本轮"动手"时做掉，不要再做）】
+1. ✅ `ModelInfoPanel.vue` 与 `DisplayPanel.vue` 已补 `max-height: calc(100vh - 130px)` + `> * { flex-shrink: 0 }`，四个面板全部对齐（详见 §46.1 与记忆 ac8d53ed0680）。
+2. ✅ 文档漂移 5 处已修：§45.6 改"已解决"、§31.4 改写、安装包名/体积 4 处（`ModelViewer_0.1.0_x64-setup.exe` / 16.26 MB）、README 功能清单补齐、`public/favicon.svg` 已删。
+3. ✅ 本轮记录写进设计文档 **§46**（含 46.6「本轮没做的 5 项」，防止被误认已做）。
+
+【B｜功能缺口，仍需用户逐个拍板（均未实现）】
+1. 超大文件事前确认：`perf.warnFileSizeMB`（默认 200MB）+ `useModelOpen` 打开前 `ElMessageBox.confirm`。§8 #5 承诺过，当前零实现。
+2. 「授权该目录…」一步重试：`ModelInfoPanel` 缺失资源块加重试按钮 + platform 层对外重授权入口。§8 #3 承诺过。
+3. FBX/OBJ/PLY/3MF 字节级进度（低价值，目前只有 STL 与 glTF 接 `onFileProgress`）。
+4. `scan_supported_files`（拖入目录展开，低价值，可正式标"不做"）。
+
+【C｜只能真机做（代码侧已就绪）】
+- **§29.4 性能基准数字仍完全空白**（10 万 / 40 万面 FPS + 性能快照文本）。素材已备：`benchmark-models/large-100352.stl`、`large-399618.stl`，按 §29.1 流程（F 适配 → I 开 HUD → 静止 5s 读 FPS → T 转盘再读 → 点「复制性能快照」）。现多了阴影+GTAO 固定开销，比当初更需要这组数字。
+- §46.5 矮窗口下两个面板能否滚到最后一行（本轮 CSS 的验收点）。
+- §45.5 内置全景 `tauri.localhost` 下 `/hdr/*.hdr` 能否真取到；§45.8 竞态修复后连切两张是否稳定；84d89b3 动画时间轴修复是否生效。
+- productName 改名副作用：旧 `%LOCALAPPDATA%\三维模型查看器\` 会在下次装包后残留，需手动卸载一次。
+
+【D｜工作区状态】本轮改动 6 个文件（README、docs/设计文档.md、两个面板、删除 public/favicon.svg、PROJECT_MEMORY.md）**均未提交**；`threejs-reference/`（24 文件参考包）仍 untracked。main 与 origin/main 一致（b972be4）。提交与否等用户决定，不要擅自 git 操作。
 
 ## 备注 Notes
 
