@@ -1250,6 +1250,39 @@ threejs-reference/
 4. **建议**：仅自用 → 两项都不动，当前状态已可交付；要分发 → 至少补 license（MIT 零成本），签名看预算与对警告的容忍度；更关心技术风险 → 先补那两项验证。
 
 【用户尚未做出选择】本轮结束时用户未回答倾向，两项决策仍然开放。不得把"建议 MIT"当作已执行，也不得把"不需要签名"当作已决定。
+- [2026-12-10 11:10] [工作记录] 采用 MIT 许可证（LICENSE+两处字段+README 共 4 处）并确认不做签名；提交 3cdba79/7847cec 推送至 7847cec，产物 14.75MB 未变 — model-viewer 第十二轮：按用户决定执行 **不签名 + MIT 许可证**。已提交并推送。
+
+【用户决定（明确、已生效）】
+- **不做代码签名**：实测 exe 与安装包保持 `NotSigned`，README 已写明这是预期行为。
+- **许可证采用 MIT**。
+
+【改动（4 处一并补齐 —— 缺一处就会出现"字段与实际声明不一致"）】
+1. **新建 `LICENSE`**：标准 MIT 全文，`Copyright (c) 2026 shinezer0`。
+2. `src-tauri/Cargo.toml`：`license = ""` → `license = "MIT"`。
+3. `package.json`：新增 `"license": "MIT"`（**保留 `"private": true`** —— 它是防止误 `npm publish` 到公共仓库，与 MIT 不冲突，两者并存是正确的）。
+4. `README.md`：新增「许可证」小节。
+
+【README 许可证小节写了三个易被误解的边界（重要，别删）】
+- **依赖各自遵循原有许可证**（three.js 是 MIT、Tauri 与 `tauri-plugin-sql` fork 各自条款），本项目 MIT **只覆盖自己的代码**。
+- **`public/hdr/` 下的环境贴图素材不在 MIT 授权范围内**，需按素材原始许可使用 —— 否则会被误认为可以随意商用那些 HDR。
+- **本项目不做代码签名**，Windows 首次运行会提示"未知发布者"，点「更多信息 → 仍要运行」即可，属预期行为而非文件被篡改。
+
+【验证（全部实测）】
+- `cargo metadata --no-deps` 读出 `license = "MIT"`（不只是改了文本，而是 cargo 真的认）。
+- `package.json` 用 `node -e` 解析确认 `license = MIT`（JSON 未写坏）。
+- `cargo test` **65 passed**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15。
+- `pnpm tauri build` 成功；产物未变：安装包 **14.75 MB**、exe **17.40 MB**。
+- 签名状态按决定保持：exe 与 installer 均 `NotSigned`。
+- 实机冒烟：**7 行日志**、0 ERROR/WARN。
+
+【提交与推送】
+- `3cdba79` `chore: 采用 MIT 许可证，并明确不做代码签名`（LICENSE / package.json / Cargo.toml / README.md 共 4 文件）
+- `7847cec` `chore(memory): 记录 MIT 许可证采用与不做代码签名的决定`（受控文件单独提交）
+- 推送 `6e6f835..7847cec`；重新 `git fetch` 后本地 HEAD 与 `origin/main` 均为 `7847cec`，`git status -sb` = `## main...origin/main`；工作区**完全干净**。
+
+【当前状态】本地与远端一致于 `7847cec`，累计 10 个提交入库。v1.0.0 可交付：安装包 14.75 MB、exe 17.40 MB、`FileVersion`/`ProductVersion` = 1.0.0、`LegalCopyright` = `Copyright © 2026 shinezer0`、`license = MIT`（Cargo/metadata 与 package.json 均已确认）。
+
+【仅剩的技术待办（不需要用户决策）】① 低性能模式切换的运行期效果（本机 DPR=1 无可观测差异，需制造区分度）；② WebGL 上下文丢失恢复（零覆盖）。已向用户询问是否继续，**用户尚未回答** —— 不得当成已同意。
 
 ## 经验教训 Lessons Learned
 
@@ -2601,6 +2634,44 @@ git rev-parse HEAD
 **价值**：把这个分叉先摆出来，用户不必逐项纠结，只需回答"给谁用"，两项决策就都清晰了。
 
 【适用范围】所有需要向用户解释技术/商务决策的场合；【3】【4】适用于任何"待决策清单"的整理与记忆存档。
+- [2026-12-10 11:10] [经验教训] 加许可证要四处齐补（LICENSE+两个字段+README）；验证要读 cargo metadata 而非看文本；README 须声明依赖与 public/hdr 素材不在 MIT 范围；private 与 license 不冲突 — 本轮（第十二轮，落实 MIT 许可证）的经验：
+
+【1｜加许可证必须"四处一起补齐"，只改一处会造成声明与实际不一致】
+许可证不是改一个字段就完事。本轮实际补齐 4 处：
+1. `LICENSE` 文件（**标准全文 + 版权声明**，这是法律效力的主体）
+2. `src-tauri/Cargo.toml` 的 `license = "MIT"`
+3. `package.json` 的 `"license": "MIT"`
+4. `README.md` 的许可证小节（给人看的入口）
+**为什么必须都改**：`Cargo.toml` 的字段被 `cargo metadata` / `cargo publish` / CI 读；`package.json` 的字段被 npm 生态读；`LICENSE` 文件是法律文件；README 是人的入口。任何一处缺失，就会出现"某个工具认为无许可证、另一个认为 MIT"的分裂状态。
+**此前状态**：仓库**连 LICENSE 文件都没有**（不只是字段空）—— 这一点比"字段为空"严重得多，因为法律上"无许可证 = 保留所有权利"。
+
+【2｜验证"cargo 真的认"要读 metadata，不是看文本】
+改了 `Cargo.toml` 后不能只 `Select-String` 看到 `license = "MIT"` 就算完 —— 那只证明文本变了。
+本轮实际执行：`cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1` 再用 node 解析 JSON 取出 `packages.find(x => x.name === 'model-viewer').license`，得到 `"MIT"`。
+`package.json` 同样用 `node -e "require('./package.json').license"` 确认 JSON 未被写坏。
+**通则**：配置类改动要"用消费它的工具去读一遍"，而不是用眼睛看文件。
+
+【3｜README 的许可证小节必须点明"依赖与素材不在授权范围内"】
+最容易被忽略、后果最实际的两条：
+- **依赖各自遵循原有许可证**（three.js MIT、Tauri / `tauri-plugin-sql` fork 各自条款）—— MIT 只覆盖本项目自己的代码。
+- **`public/hdr/` 的环境贴图素材不在 MIT 授权范围内**，需按素材原始许可使用。
+**理由**：不加这句，使用者会合理误以为"整个仓库包括素材都能随便商用"。这是**授权范围声明**，不是免责声明客套话。
+
+【4｜`"private": true` 与 `license: MIT` 并不冲突，不要"顺手清理"】
+`package.json` 里同时有 `"private": true` 和 `"license": "MIT"`。
+`private: true` 的作用是**防止误 `npm publish` 到公共仓库**（本项目没打算作为 npm 包发布），与许可证声明是两回事。
+**教训**：看到看似冗余的配置要查清用途再动，别以"一致性"为由删除防呆机制。
+
+【5｜本轮由用户做的是"价值判断"，我负责的是"补齐与验证"】
+用户一句话给出两个决定（"不签名，license 为 MIT"），我负责：核实当前事实 → 补齐 4 处 → 用工具验证 → 打包冒烟 → 提交推送。
+**没有做的事**：没有替用户改协议、没有自作主张加签名相关的占位配置、没有因为"建议 MIT"就把话说成"已决定"。
+**规则**：决策权与执行权分离。用户拍板，我落实并给出可核验的证据。
+
+【6｜受控文件使提交必然多一个】
+功能提交 `3cdba79`（4 文件）+ 受控文件提交 `7847cec`（`PROJECT_MEMORY.md`）。
+**这是既定流程**：每次 memoir 收尾都会写入 `PROJECT_MEMORY.md`，所以"提交数 = 功能提交 + 1"是常态，不是失误。
+
+【适用范围】任何开源前的许可证规范化；【2】适用于所有配置文件改动；【3】适用于含第三方素材/依赖的项目声明授权范围。
 
 ## 行动指南 Action Guide
 
@@ -3007,33 +3078,36 @@ i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目�
 - **两个未验证路径**：① 低性能模式切换（本机 DPR=1 不可测，需读 `renderer.getPixelRatio()` 并制造区分度，探针须先证明测量有区分度）；② WebGL 上下文丢失恢复（需 `WEBGL_lose_context`，零覆盖）。
 - **环境约束**：`pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删；`PROJECT_MEMORY.md` 受控、每次记忆后需一并提交；release 构建 1~2 分钟需后台跑；日志在 `~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）。
 - **实机验证口诀**：正常加载 = 7 行日志，只有 1 行 = 前端引擎构造抛错；跑前先 `Stop-Process -Force` 清残留实例。
-- [2026-12-10 10:50] [行动指南] 当前状态与两类待办：A 待用户决策（签名 / license，用户尚未选）、B 我方可直接验证（低性能模式需DPR>1、上下文丢失零覆盖）；附环境约束与验证口诀 — model-viewer 当前状态与两类待办（截至 2026-12-10 第十一轮）。第十一轮已向用户解释两项决策含义，**用户尚未选择**。
+- [2026-12-10 10:50] [行动指南] 已落实不签名+MIT（HEAD 7847cec，工作区干净）；剩余仅两项技术验证待用户点头：低性能模式（需DPR>1）、WebGL上下文丢失（零覆盖） — model-viewer 当前状态（截至 2026-12-10 第十二轮）。**两项决策已落实**：不签名 + MIT 许可证。
 
 【Git 与产物（实测）】
-- 本地 = 远端 `origin/main` = **`6e6f835`**，工作区完全干净（无 modified、无 untracked）。累计 8 个提交入库。
-- 安装包 **14.75 MB**、exe **17.40 MB**，`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`。
-- 质量基线：`cargo test` **65**、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15、clippy 干净。
+- 本地 = 远端 `origin/main` = **`7847cec`**，工作区**完全干净**（无 modified、无 untracked）。累计 **10 个提交**入库。
+- 安装包 **14.75 MB**、exe **17.40 MB**；`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`。
+- **许可证 MIT**：`LICENSE` 文件存在（标准全文，Copyright (c) 2026 shinezer0）；`Cargo.toml` 的 `license = "MIT"`（`cargo metadata` 已确认被 cargo 识别）；`package.json` 有 `"license": "MIT"` 且保留 `"private": true`（防误 publish，两者不冲突）；README 有「许可证」小节。
+- **代码签名：按用户决定不做**。exe 与 installer 均 `NotSigned`；README 已写明 Windows 首次运行提示"未知发布者"是预期行为，点「更多信息 → 仍要运行」即可。
+- 质量基线：`cargo test` **65**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15。
 
-【A. 待用户决策（需价值判断或花钱，我无法代定）】
-1. **是否代码签名** —— 实测 exe 与安装包均 `NotSigned`。不做：SmartScreen 弹"未知发布者"，需点"更多信息→仍要运行"。做：OV 约 ¥1000–3000/年（需实名，有声誉积累期）或 EV 约 ¥3000–6000/年 + 硬件 UKey（立即通过）。**判据：仅自用/内部机器 → 不必签名；公开分发 → 建议签。**
-2. **license 是否补、选哪个** —— 实测 `Cargo.toml` 的 `license = ""`、仓库**无 LICENSE/COPYING 文件**、`package.json` 只有 `"private": true`、README 未提。法律上"无许可证 ≠ 随便用"，默认保留所有权利。选项：MIT（最宽松，推荐）/ Apache-2.0（含专利条款）/ GPL-3.0（传染性开源）/ 保持现状（私人自用）。**若选 MIT，需一次性补齐四处**：新建 `LICENSE`、`Cargo.toml` 的 `license = "MIT"`、`package.json` 的 `"license": "MIT"`、README 补一行。
-   关键分叉：**给谁用** —— 自用可全都不动；公开分发则 license 几乎必须（否则企业用户不敢用）。
-
-【B. 技术未验证（不需要用户决策，我可直接做）】
-1. **低性能模式切换是否真生效** —— 本机 `devicePixelRatio = 1`，而该模式作用正是把像素比压到 1，**前后无可观测差异，属测量条件限制而非缺陷**。验法：读 `renderer.getPixelRatio()`（勿用 `canvas.width/clientWidth` 反推），需 DPR>1 或临时调高 `pixelRatioLimit` 制造区分度；探针须先自证有区分度。
-2. **WebGL 上下文丢失恢复** —— **真实测试盲区、零覆盖**。验法：`canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()`，确认 `onContextLost` 被调用、界面给提示、`restoreContext()` 后恢复渲染。
+【仅剩的技术待办（不需要用户决策，等用户点头即可做）】
+1. **低性能模式切换是否真生效** —— 本机 `devicePixelRatio = 1`，而该模式作用正是把像素比压到 1，**前后无可观测差异，属测量条件限制而非缺陷**。
+   验法：读 `renderer.getPixelRatio()`（**勿用** `canvas.width/clientWidth` 反推）；需 DPR>1 环境或临时调高 `pixelRatioLimit` 制造区分度；**探针须先自证测量有区分度**（第七轮踩过：断言方向反了导致空转通过）。
+2. **WebGL 上下文丢失恢复** —— **真实测试盲区、零覆盖**。验法：`canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()`，确认 `onContextLost` 被调用、界面给出提示、`restoreContext()` 后恢复渲染。
+**注意**：已向用户询问是否继续做这两项，**用户尚未回答**，不得当成已同意。
 
 【环境约束（务必保持）】
 - `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall spawn 被拒）。
-- **`PROJECT_MEMORY.md` 受控**：每次 memoir 记录后工作区必多一处改动，下次提交需一并带上。
-- `.gitignore` 中 `public/draco`、`public/basis`、`benchmark-models`、`assets/hdr/`、`threejs-reference/` 均不入库；**`public/hdr`（8 张/22 MB 内置压缩版）必须入库**，勿混淆。
-- release 构建 1~2 分钟（lto + codegen-units=1），后台跑并留足超时。
-- 日志：`~/.model-viewer/app/app.log`，2 MB × 5 份，UTC，只记末段文件名。
-- 实机验证模型：`G:\.cache\测试文件\models\茶壶.glb`（17.8 MB）。本机 DPR=1、屏幕 3440x1440。
+- **`PROJECT_MEMORY.md` 是受控文件**：每次 memoir 记录后工作区必多一处改动，下次提交需**单独带上**（因此"提交数 = 功能提交 + 1"是常态）。
+- `.gitignore` 中 `public/draco`、`public/basis`、`benchmark-models`、`assets/hdr/`、`threejs-reference/` 均不入库；**`public/hdr`（8 张 / 22 MB 内置压缩版）必须入库**，规则用根目录锚定避免误伤。
+- release 构建 **1~2 分钟**（`lto` + `codegen-units=1`），后台跑并留足超时。
+- 日志：`~/.model-viewer/app/app.log`，2 MB × 保 5 份，时间戳 **UTC**（有意，换格式稳定）；只记末段文件名（`paths::log_target`），完整路径只在返回给前端的错误信息里。
+- 实机验证模型：`G:\.cache\测试文件\models\茶壶.glb`（17.8 MB，含贴图）。本机 DPR=1、屏幕 3440x1440。
+- 远端 SSH 协议，本机推送无沙箱拦截。
 
-【实机验证口诀】正常加载 = **7 行日志**；只有 1 行 = 前端引擎构造抛错。跑前先 `Get-Process -Name model-viewer | Stop-Process -Force` 清残留实例（否则参数被转发给旧实例，表现为"启动后空态"）。
+【实机验证口诀（已固化，每轮都用）】
+正常启动加载模型 = **7 行日志**（app initialised → startup_model_path → probe_model_file 开始/完成 → allow_asset_paths 开始 → 授权成功 → allow_asset_paths 完成）。**只有 1 行 = 前端引擎构造抛错**（如漏 import 的 ReferenceError）。
+配套：跑之前先 `Get-Process -Name model-viewer | Stop-Process -Force` 清残留实例（否则参数被转发给旧实例，表现为"启动后空态"）；build 成功 + 测试全绿 + 单测通过 ≠ 验证通过。
 
-【明确不做】i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已删）；HDR 减张（受"必须离线可用"约束）。
+【明确不做（已有结论，别再翻案）】
+i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已由迁移 0003 删除）；HDR 减张/降分辨率（受"桌面版必须离线可用"原则约束）；代码签名（用户 2026-12-10 决定不做）。
 
 ## 备注 Notes
 
