@@ -122,6 +122,12 @@ export class ViewerEngine {
     /** 相机平滑过渡（视角切换用，见 cameraTween.js） */
     this.cameraTween = new CameraTween()
     this.disposed = false
+    /**
+     * WebGL 上下文是否处于丢失状态。
+     * 丢失期间必须停渲染：GL 调用都变成静默无效操作，继续跑只会空转并污染
+     * `renderedFrames`（详见 renderFrame 与 engineEvents.js 的注释）。
+     */
+    this.contextLost = false
     this.fps = 0
     this.onRenderError = options.onRenderError
     /** 渲染失败信息（非空表示画面可能不完整，UI 需要展示） */
@@ -506,6 +512,16 @@ export class ViewerEngine {
 
   renderFrame() {
     if (this.disposed) return
+    /*
+     * 上下文丢失期间**不要渲染也不要计数**。
+     *
+     * 为什么必须显式判：WebGL 规范规定上下文丢失后所有 GL 调用都是**静默的无效操作**，
+     * `renderer.render()` 不会抛错、只是什么都不做。于是原来这里会继续
+     * `renderedFrames += 1` 并每帧空转 —— 实测确认过：丢失窗口内帧数从 70 涨到 160。
+     * 后果有两个：① `renderedFrames` 是排障关键指标（"0 表示从未出图"），空转会把它变成
+     * 假数据；② 空闲策略之外持续空转白烧 CPU。
+     */
+    if (this.contextLost) return
     try {
       /*
        * 整帧开始前清零渲染统计（autoReset 已在构造函数里关掉，见那里的说明）。
@@ -1303,6 +1319,8 @@ export class ViewerEngine {
       at: new Date().toISOString(),
       fps: this.fps,
       renderedFrames: this.renderedFrames,
+      /** 上下文是否丢失：丢失期间渲染已停、帧数不再增长，排障时要能一眼看到 */
+      contextLost: this.contextLost,
       running: this.isRunning,
       devicePixelRatio,
       maxPixelRatio: this.maxPixelRatio,

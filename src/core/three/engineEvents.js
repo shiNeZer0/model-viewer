@@ -21,10 +21,31 @@ export function bindActivityEvents(engine) {
   engine.contextLostHandler = (event) => {
     // 阻止默认行为才能拿到「可恢复」的上下文
     event.preventDefault()
+    /*
+     * 丢失期间必须**停掉渲染循环**，不能让它继续跑：
+     * WebGL 规范下所有 GL 调用都变成静默无效操作，renderer.render() 不抛错也不出图，
+     * 于是循环会一边空转烧 CPU、一边让 renderedFrames 继续递增（实测丢失窗口内 70→160）。
+     * 而 renderedFrames 是"0 表示从未出图"的排障指标，被空转污染就失去意义了。
+     */
+    engine.contextLost = true
+    engine.stop()
     console.error('[ViewerEngine] WebGL 上下文丢失')
     engine.onContextLost?.()
   }
   engine.canvas.addEventListener('webglcontextlost', engine.contextLostHandler, false)
+
+  /*
+   * 恢复处理：浏览器在 preventDefault 之后会尝试重建上下文，成功时抛这个事件。
+   * 不清除标记并重新排帧的话，即使上下文回来了画面也不会刷新 —— 用户只能重启应用。
+   * 这里只负责"让循环重新跑起来"，GPU 资源（纹理/几何）由 three 自行重建。
+   */
+  engine.contextRestoredHandler = () => {
+    if (engine.disposed) return
+    engine.contextLost = false
+    console.info('[ViewerEngine] WebGL 上下文已恢复，重新开始渲染')
+    engine.noteActivity()
+  }
+  engine.canvas.addEventListener('webglcontextrestored', engine.contextRestoredHandler, false)
 
   // 任何用户输入都唤醒渲染循环（空闲时 rAF 已被停掉）
   engine.activityEvents = ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown']
@@ -44,6 +65,10 @@ export function unbindActivityEvents(engine) {
   if (engine.contextLostHandler) {
     engine.canvas.removeEventListener('webglcontextlost', engine.contextLostHandler)
     engine.contextLostHandler = null
+  }
+  if (engine.contextRestoredHandler) {
+    engine.canvas.removeEventListener('webglcontextrestored', engine.contextRestoredHandler)
+    engine.contextRestoredHandler = null
   }
   if (engine.activityHandler && engine.activityEvents) {
     for (const eventName of engine.activityEvents) {
