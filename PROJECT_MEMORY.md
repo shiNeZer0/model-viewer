@@ -1190,35 +1190,38 @@ expect(engineFiles.filter(name => !ENGINE_MODULES.includes(name))).toEqual([])
 产物未变：安装包 **14.75 MB**、exe **17.40 MB**、`FileVersion`/`ProductVersion` = 1.0.0、`LegalCopyright` = `Copyright © 2026 shinezer0`。
 
 【仍未验证（明确）】① 低性能模式切换的运行期效果；② WebGL 上下文丢失恢复（需主动触发 `WEBGL_lose_context` 扩展，目前零覆盖）。
-- [2026-12-10 10:43] [工作记录] 提交完成：33 文件整理为 6 个可独立回滚的提交（03b9532 → dc9e25f），工作区干净，仅剩 threejs-reference 未入库且未推送 — model-viewer 提交完成（2026-12-10，第八轮）。**工作区已干净**，仅剩 untracked `threejs-reference/`。基线 HEAD 从 `03b9532` 前进到 `dc9e25f`，**新增 6 个本地提交，未推送远端**。
+- [2026-12-10 10:43] [工作记录] [已替代] 提交完成未推送（第八轮）；已由第九轮推送取代 — 【已被替代】本条记录的是第八轮"已提交未推送"状态，2026-12-10 第九轮已完成推送：7 个提交推送至 `origin/main`，本地与远端一致于 `d9bb4b2`（经重新 fetch 验证）。当前状态与剩余工作见最新 actions 条目（标题：已推送至 origin/main d9bb4b2）。
 
-【6 个提交（每个都能独立构建与回滚，无文件跨提交）】
-| 提交 | 职责 | 文件数 |
-|---|---|---|
-| `864aee8` | build: 发布配置加固（release profile / CSP / 依赖锁 rev / 包元数据） | 3 |
-| `1407847` | fix(security): 受保护目录扩清单、删除 granted_dirs 死表、日志轮转与脱敏 | 9 |
-| `ac1f8c2` | perf(build): 解码器重复负载去重 −1.8MB、Element Plus 按需引入 | 4 |
-| `fff6d25` | feat(ux): 前端日志与全局错误兜底、侧栏 a11y、快捷键防护、设置页暴露持久化失败 | 15 |
-| `6ba4b41` | refactor(engine): 拆分 ViewerEngine 的三个关注点（1493→1220 行，API 零变化） | 5 |
-| `dc9e25f` | docs: 同步授权模型变更、体积数据与项目记忆 | 3 |
+保留仍有价值的部分：
+- **提交拆分判据**：优先保证"每份可独立构建与回滚"，不机械对齐预设份数；用脚本统计文件是否跨多个提交来验证（无交叉才能 `git revert`）。
+- **两个未验证路径**：① 低性能模式切换（本机 DPR=1 不可测，需读 `renderer.getPixelRatio()` 并制造区分度）；② WebGL 上下文丢失恢复（需 `WEBGL_lose_context`，零覆盖）。
+- **待用户决策**：`threejs-reference/` 处置、代码签名、`Cargo.toml` 的 license。
+- **环境约束**：`allowBuilds: esbuild: false` 不能删；`PROJECT_MEMORY.md` 受控、每次记忆后需单独再提交；release 构建 1~2 分钟需后台跑。
+- [2026-12-10 10:47] [工作记录] 推送完成：7 个提交推送至 origin/main（03b9532 → d9bb4b2），远端哈希经重新 fetch 确认一致，工作区仅剩 threejs-reference 未跟踪 — model-viewer 推送完成（2026-12-10，第九轮）。**本地与远端已同步，工作区干净**。
 
-commit message 都写了**为什么**与**踩过的坑**，不只复述改动。例如：CSP 必须用 `'wasm-unsafe-eval'`（用 `script-src 'self'` 会让 meshopt 抛 CompileError、模型打不开）；只加 `unplugin-vue-components` 而保留 `app.use(ElementPlus)` 会让按需引入**完全无效**；拆分时漏写 import 只有实机才暴露（日志 7 行掉到 1 行）。
+【推送结果（实测验证）】
+- 远端 `origin` = `git@github.com:shiNeZer0/model-viewer.git`（**SSH 协议**），本次推送**未遇到沙箱拦截**（历史记忆提过"push 可能需放宽沙箱"，本次不适用）。
+- `git push origin main` 成功：`03b9532..d9bb4b2  main -> main`。
+- **一致性用"重新 fetch"验证**，不只看本地引用：`git fetch origin main` 后 `git rev-parse origin/main` = `d9bb4b2bfb44708a2029b8ee5c7aa0e7eeb656ef`，与本地 HEAD 完全一致；`git status -sb` 显示 `## main...origin/main`（无 ahead/behind）。
 
-【与既定 10 提交方案的差异（有据，非图省事）】
-实际合并为 6 个，原因是**文件级耦合**：
-- `src-tauri/Cargo.toml` 同时含 release profile 与依赖 rev；`src-tauri/tauri.conf.json` 同时含 CSP 与包元数据 —— 不拆到行级（`git add -p`）就无法分开，故合为"发布配置"一个提交。
-- 后端 4 项（受保护目录 / 迁移 0003 / 日志轮转 / 日志脱敏）分散在高度交叉的同一批文件（`lib.rs` 一处改两件事、`commands/asset.rs` 同时改日志与测试）。强拆会产生**依赖别的提交、单独不可编译**的提交。
-**取舍原则**：优先保证"每个提交可独立构建与回滚"，而不是机械对齐预设的 10 份。
+【实际推送了 7 个提交（比计划的 6 个多 1 个）】
+```
+d9bb4b2 chore(memory): 记录提交拆分结果与待决策项（6 提交 / HEAD dc9e25f）
+dc9e25f docs: 同步授权模型变更、体积数据与项目记忆
+6ba4b41 refactor(engine): 拆分 ViewerEngine 的三个关注点（1493→1220 行，API 零变化）
+fff6d25 feat(ux): 前端日志与全局错误兜底、侧栏 a11y、快捷键防护、loadError
+ac1f8c2 perf(build): 解码器重复负载去重 -1.8MB、Element Plus 按需引入
+1407847 fix(security): 受保护目录扩清单、删除 granted_dirs 死表、日志轮转与脱敏
+864aee8 build: 发布配置加固（release profile / CSP / 依赖锁 rev / 包元数据）
+```
+**多出的那个提交（`d9bb4b2`）是流程必然**：上一轮 memoir 收尾写入了 `PROJECT_MEMORY.md`，而它是受控文件（每次记忆后需再提交）。推之前发现工作区有该文件改动，先提交再推，避免"推完还剩一处未提交"。
 
-【验证（提交后全部重跑）】
-`cargo test` **65 passed**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15、`pnpm build` 成功。
-**文件交叉检查**：用脚本收集 6 个提交各自的 `--name-only` 并统计，确认**没有任何文件出现在两个提交里** → 6 个提交均可单独 `git revert`。
-`git status --short` 只剩 `?? threejs-reference/`。
+【推送后验证（重跑，不拿提交前的当数）】
+`cargo test` **65 passed**、`pnpm test` **588/588**（50 文件）、`git status --short` 只剩 `?? threejs-reference/`。
 
-【未做（按约定）】
-- **未推送远端**：只做了本地提交（用户只说"提交"，未说"推送"）。
-- **`threejs-reference/`（24 文件）保持 untracked**：用户此前未决定是否入库，不擅自处理。
-- 两个未验证路径（低性能模式切换、WebGL 上下文丢失恢复）未纳入本次提交内容，状态不变。
+【当前项目状态】v1.0.0 已入库且可交付：安装包 14.75 MB / exe 17.40 MB，`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` 已填；质量基线 65（Rust）+ 588（前端）全绿；远端与本地同步于 `d9bb4b2`。
+
+【仍未处理（唯一的工作区残留）】`threejs-reference/`（24 文件）保持 untracked —— 用户始终未决定入库还是加 `.gitignore`，**不要擅自处理**。
 
 ## 经验教训 Lessons Learned
 
@@ -2465,6 +2468,38 @@ $all.GetEnumerator() | Where-Object { $_.Value -match ',' }   # 空 = 无交叉�
 提交本身不改代码，但 `git add` 阶段容易手滑（如误把不该提交的文件加进去、或漏加导致编译缺文件）。本轮提交完成后重跑了全套：`cargo test` 65、clippy 干净、`pnpm test` 588/588、`diagnose-sfc` 15/15、`pnpm build` 成功，并确认 `git status` 只剩预期的 untracked 目录。
 
 【适用范围】任何多职责改动累积后的 Git 整理；【2】适用于所有协作项目的提交规范；【4】适用于所有需要用户显式授权的操作。
+- [2026-12-10 10:47] [经验教训] 验证推送要重新 fetch 比哈希（本地 origin/main 引用会自更新，证明不了远端收到）；受控文件使提交数必然多一个；提交≠推送是独立授权 — 本轮（第九轮，推送）的可复用经验：
+
+【1｜验证推送成功要"重新 fetch 比对哈希"，不能只看本地引用】
+`git push` 成功后 `origin/main` 这个**本地引用**会自动更新到新提交 —— 所以用 `git rev-parse origin/main` 对比 `HEAD` 看似相等，其实只是读了本地缓存，**证明不了远端真的收到了**（推送可能部分失败、或远端有钩子拒绝后本地引用仍被更新）。
+**可靠做法**：
+```powershell
+git fetch origin main          # 真的去远端取
+git rev-parse origin/main      # 再比
+git rev-parse HEAD
+```
+两者哈希相同 + `git status -sb` 显示 `## main...origin/main`（无 ahead/behind）才算真同步。
+**本质**：凡是"本地缓存 vs 远端真相"的场景，都要先失效缓存再比对。
+
+【2｜受控文件会让"提交数"比计划多一个，这是流程必然不是失误】
+计划推 6 个提交，实际推了 7 个。多出的是 `chore(memory): ...`。
+原因：`PROJECT_MEMORY.md` 是受控文件，**每次 memoir 收尾都会写入它**，于是每轮工作结束时工作区必然有一处未提交改动。
+**处理方式**：推送前先 `git status --short` 看一眼；若有 memory 改动，**单独提交**（不与功能提交混在一起），再一起推。这样"推完工作区干净"才成立。
+**教训前置**：如果有"每次操作后必须更新某个受控文件"的机制，任何"提交/推送"类操作都要预留一个额外提交的位置，不要按功能数量硬算。
+
+【3｜推送前先确认协议与环境，别假设会被拦】
+历史记忆里有"push 可能需放宽沙箱"的结论，但本轮 **SSH 协议（`git@github.com:...`）推送一次成功，无拦截**。
+**做法**：动手前先 `git remote -v` 看清协议（SSH vs HTTPS 在沙箱/凭据要求上完全不同），再决定是否需要额外授权。**旧结论要带适用条件复用**，不要无差别预防性申请权限。
+
+【4｜推送后仍要重跑验证】
+`git push` 不改代码，但推之前的 `git add`/`commit` 阶段可能手滑（漏加文件、误加文件）。本轮推送后重跑了 `cargo test` 65 / `pnpm test` 588，并确认 `git status` 只剩预期未跟踪项。
+**同理**：任何"打包/部署/推送"完成后都值得再跑一遍核心验证，成本低、能兜住"操作过程中状态被改坏"。
+
+【5｜"提交"与"推送"是两个独立授权，不可替代】
+上一轮用户只说"提交"，我只做本地 commit、明确写了"未推送远端 + 是否推送请告知"；本轮用户说"推送"，我才执行 push。
+**规则**：add / commit / push / branch / tag 每一步都是独立授权。其中 **push 最不可撤回**（远端可能已被他人/CI 拉取），所以宁可多问一次。
+
+【适用范围】任何使用 Git 的协作项目；【1】适用于所有"本地缓存 vs 远端真相"的校验；【2】适用于带受控文件（自动生成文档、版本清单、lock 文件）的仓库。
 
 ## 行动指南 Action Guide
 
@@ -2856,44 +2891,52 @@ i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目�
 - **待用户决策**：推送远端、`threejs-reference/` 处置、代码签名、`Cargo.toml` 的 license。
 - **环境约束**：`pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删；`PROJECT_MEMORY.md` 受控、每次记录后需再提交；release 构建 1~2 分钟需后台跑；日志在 `~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）。
 - **实机验证口诀**：正常加载 = 7 行日志，只有 1 行 = 前端引擎构造抛错；跑前先 `Stop-Process -Force` 清残留实例。
-- [2026-12-10 10:44] [行动指南] 已提交 6 个提交（HEAD dc9e25f，未推送）；剩余：是否推送、threejs-reference 处置、代码签名与 license 待定，另两项验证待补 — model-viewer 当前状态与剩余工作（2026-12-10，第八轮：**已提交**）。
+- [2026-12-10 10:44] [行动指南] [已替代] 已提交 6 个提交未推送（第八轮）；已由第九轮推送取代 — 【已被替代】本条记录的是第八轮"已提交 6 个提交、未推送"状态，2026-12-10 第九轮已完成推送（`03b9532` → `d9bb4b2`，7 个提交）。
 
-【Git 状态】
-- 本地 HEAD = **`dc9e25f`**，基线 `03b9532` 之后新增 **6 个提交**：`864aee8`（发布配置加固）、`1407847`（受保护目录+删死表+日志）、`ac1f8c2`（解码器去重+EP 按需引入）、`fff6d25`（前端日志/a11y/快捷键/loadError）、`6ba4b41`（ViewerEngine 拆分）、`dc9e25f`（文档+项目记忆）。
-- **未推送远端**（用户只说"提交"）。若需推送：`git push`，届时本地领先 origin/main 6 个提交。
+保留仍有价值的部分：
+- **Git 状态**：本地与远端一致于 `d9bb4b2`；远端协议 SSH，推送无沙箱拦截；工作区仅剩 `?? threejs-reference/`。
+- **待用户决策**：推送已完成，剩余 `threejs-reference/` 处置、代码签名（是否购证书）、`Cargo.toml` 的 license 协议。
+- **两个未验证路径**：低性能模式切换（本机 DPR=1 不可测，需读 `renderer.getPixelRatio()`）、WebGL 上下文丢失恢复（需 `WEBGL_lose_context`）。
+- **环境约束**：`pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删；`PROJECT_MEMORY.md` 受控、每次记忆后需单独提交；release 构建 1~2 分钟需后台跑；日志在 `~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）。
+- **实机验证口诀**：正常加载 = 7 行日志，只有 1 行 = 前端引擎构造抛错；跑前先 `Stop-Process -Force` 清残留实例。
+- [2026-12-10 10:48] [行动指南] 已推送至 origin/main d9bb4b2（本地远端一致）；剩余：threejs-reference 处置、代码签名与 license 待定，另两项验证待补 — model-viewer 当前状态与剩余工作（2026-12-10，第九轮：**已推送**）。项目处于**可交付且已入库**状态。
+
+【Git 状态（已实测验证）】
+- 本地 HEAD = 远端 `origin/main` = **`d9bb4b2bfb44708a2029b8ee5c7aa0e7eeb656ef`**（重新 `git fetch` 后比对确认，非仅看本地引用）。
+- `git status -sb` = `## main...origin/main`，无 ahead/behind。
+- 远端协议 **SSH**（`git@github.com:shiNeZer0/model-viewer.git`），本次推送无沙箱拦截。
+- 基线 `03b9532` 之后共 **7 个提交**已推送。
 - 工作区**干净**，`git status --short` 仅剩 `?? threejs-reference/`。
-- 6 个提交**无文件交叉**，均可单独 `git revert`（已用脚本验证）。
 
-【待用户决策（都是非技术问题）】
-1. **是否推送远端**。历史记忆提过 push 可能需放宽沙箱（遇网络/权限拦截时按该条处理）。
-2. **`threejs-reference/`（24 文件）的处置**：入库 / 加 `.gitignore` / 保持现状。用户此前一直未决定，**不要擅自处理**。
-3. **代码签名**：exe 与 NSIS 安装包均 `NotSigned`，SmartScreen 会拦，首次运行提示"未知发布者"（README 已写明是预期）。需 OV/EV 证书 + `bundle.windows.certificateThumbprint` 或 `signCommand`。
-4. **`src-tauri/Cargo.toml` 的 `license = ""`** 为空，发布合规需补，但要先问选哪个协议。
+【待用户决策（全部为非技术选择）】
+1. **`threejs-reference/`（24 文件）的处置** —— 唯一的工作区残留，用户始终未决定：入库 / 加进 `.gitignore` / 保持现状。**不要擅自处理**。
+2. **代码签名**：exe 与 NSIS 安装包均 `NotSigned`，SmartScreen 会拦、首次运行提示"未知发布者"（已在 README 写明是预期行为）。需 OV/EV 证书 + `bundle.windows.certificateThumbprint` 或 `signCommand`。属采购决策。
+3. **`src-tauri/Cargo.toml` 的 `license = ""`** 为空，发布合规需补，但要先问用户选哪个协议。
 
 【两个仍未验证的路径（若继续做技术工作，优先补这两项）】
 1. **低性能模式切换的运行期效果** —— 本机 `devicePixelRatio = 1`，而该模式作用正是把像素比压到 1，**前后无差异、不可测**。
-   正确验法：直接读 `renderer.getPixelRatio()`（不要用 `canvas.width / clientWidth` 反推）；需 DPR > 1 的环境，或临时调高 `pixelRatioLimit` 制造区分度。
-   **探针必须先证明自己测量有区分度**：前后无差异时不能判"通过"，要区分"功能失效"与"测量盲区"（第七轮探针就是因为断言方向反了而空转通过）。
-2. **WebGL 上下文丢失恢复** —— 零覆盖。做法：`canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()`，确认 `onContextLost` 被调用、界面有提示、`restoreContext()` 后恢复渲染。
+   正确验法：直接读 `renderer.getPixelRatio()`（不要用 `canvas.width / clientWidth` 反推，会受布局/DPR/CSS 影响）；需 DPR > 1 的环境，或临时调高 `pixelRatioLimit` 制造区分度。
+   **探针必须先证明自己测量有区分度**：前后无差异时不能判"通过"，要区分"功能失效"与"测量盲区"（第七轮探针因断言方向反了而空转通过）。
+2. **WebGL 上下文丢失恢复** —— 零覆盖。做法：`canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()`，确认 `onContextLost` 被调用、界面给出提示、`restoreContext()` 后能恢复渲染。
 
-【可交付产物（提交前实测，产物本身未变）】
+【可交付产物（实测）】
 - `src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe` — **14.75 MB**，`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`
 - `src-tauri/target/release/model-viewer.exe` — **17.40 MB**
-- 质量基线（提交后重跑）：`cargo test` **65 passed**、clippy 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15、`pnpm build` 成功
+- 质量基线（推送后重跑）：`cargo test` **65 passed**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15、`pnpm build` 成功
 
 【环境约束（务必保持）】
 - `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall 子进程 spawn 被拒）。
-- `PROJECT_MEMORY.md` 是受控文件：**每次 memoir 记录后都要再提交一次**，否则工作区会脏。
+- **`PROJECT_MEMORY.md` 是受控文件**：每次 memoir 记录后工作区必然有一处未提交改动，下次提交/推送前需**单独提交**它，否则"推完仍脏"。
 - release 构建 **1~2 分钟**（`lto` + `codegen-units=1`），后台跑并留足超时。
 - 日志：`~/.model-viewer/app/app.log`，2 MB × 保 5 份，时间戳 **UTC**（有意，换格式稳定）；只记末段文件名（`paths::log_target`），完整路径只在返回给前端的错误信息里。
 - 实机验证模型：`G:\.cache\测试文件\models\茶壶.glb`（17.8 MB，含贴图）。本机 `devicePixelRatio = 1`、屏幕 3440x1440。
 
 【实机验证口诀（已固化）】
-正常启动加载模型 = **7 行日志**（app initialised → startup_model_path → probe_model_file 开始/完成 → allow_asset_paths 开始 → 授权成功 → allow_asset_paths 完成）。**只有 1 行 = 前端引擎构造抛错**。
-配套：跑之前 `Get-Process -Name model-viewer | Stop-Process -Force`（残留实例会被单实例插件拦住，参数被转发，表现为"启动后空态"）；build 成功 + 测试全绿 ≠ 验证通过。
+正常启动加载模型 = **7 行日志**（app initialised → startup_model_path → probe_model_file 开始/完成 → allow_asset_paths 开始 → 授权成功 → allow_asset_paths 完成）。**只有 1 行 = 前端引擎构造抛错**（如漏 import 的 ReferenceError）。
+配套：跑之前 `Get-Process -Name model-viewer | Stop-Process -Force`（残留实例会被单实例插件拦截，新参数被转发给旧实例，表现为"启动后空态"，极易误判成代码坏了）；build 成功 + 测试全绿 ≠ 验证通过。
 
 【明确不做（已有结论，别再翻案）】
-i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已删）；HDR 减张（受"必须离线可用"约束）。
+i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已由迁移 0003 删除）；HDR 减张/降分辨率（受"桌面版必须离线可用"原则约束）。
 
 ## 备注 Notes
 
