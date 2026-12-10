@@ -1190,6 +1190,35 @@ expect(engineFiles.filter(name => !ENGINE_MODULES.includes(name))).toEqual([])
 产物未变：安装包 **14.75 MB**、exe **17.40 MB**、`FileVersion`/`ProductVersion` = 1.0.0、`LegalCopyright` = `Copyright © 2026 shinezer0`。
 
 【仍未验证（明确）】① 低性能模式切换的运行期效果；② WebGL 上下文丢失恢复（需主动触发 `WEBGL_lose_context` 扩展，目前零覆盖）。
+- [2026-12-10 10:43] [工作记录] 提交完成：33 文件整理为 6 个可独立回滚的提交（03b9532 → dc9e25f），工作区干净，仅剩 threejs-reference 未入库且未推送 — model-viewer 提交完成（2026-12-10，第八轮）。**工作区已干净**，仅剩 untracked `threejs-reference/`。基线 HEAD 从 `03b9532` 前进到 `dc9e25f`，**新增 6 个本地提交，未推送远端**。
+
+【6 个提交（每个都能独立构建与回滚，无文件跨提交）】
+| 提交 | 职责 | 文件数 |
+|---|---|---|
+| `864aee8` | build: 发布配置加固（release profile / CSP / 依赖锁 rev / 包元数据） | 3 |
+| `1407847` | fix(security): 受保护目录扩清单、删除 granted_dirs 死表、日志轮转与脱敏 | 9 |
+| `ac1f8c2` | perf(build): 解码器重复负载去重 −1.8MB、Element Plus 按需引入 | 4 |
+| `fff6d25` | feat(ux): 前端日志与全局错误兜底、侧栏 a11y、快捷键防护、设置页暴露持久化失败 | 15 |
+| `6ba4b41` | refactor(engine): 拆分 ViewerEngine 的三个关注点（1493→1220 行，API 零变化） | 5 |
+| `dc9e25f` | docs: 同步授权模型变更、体积数据与项目记忆 | 3 |
+
+commit message 都写了**为什么**与**踩过的坑**，不只复述改动。例如：CSP 必须用 `'wasm-unsafe-eval'`（用 `script-src 'self'` 会让 meshopt 抛 CompileError、模型打不开）；只加 `unplugin-vue-components` 而保留 `app.use(ElementPlus)` 会让按需引入**完全无效**；拆分时漏写 import 只有实机才暴露（日志 7 行掉到 1 行）。
+
+【与既定 10 提交方案的差异（有据，非图省事）】
+实际合并为 6 个，原因是**文件级耦合**：
+- `src-tauri/Cargo.toml` 同时含 release profile 与依赖 rev；`src-tauri/tauri.conf.json` 同时含 CSP 与包元数据 —— 不拆到行级（`git add -p`）就无法分开，故合为"发布配置"一个提交。
+- 后端 4 项（受保护目录 / 迁移 0003 / 日志轮转 / 日志脱敏）分散在高度交叉的同一批文件（`lib.rs` 一处改两件事、`commands/asset.rs` 同时改日志与测试）。强拆会产生**依赖别的提交、单独不可编译**的提交。
+**取舍原则**：优先保证"每个提交可独立构建与回滚"，而不是机械对齐预设的 10 份。
+
+【验证（提交后全部重跑）】
+`cargo test` **65 passed**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15、`pnpm build` 成功。
+**文件交叉检查**：用脚本收集 6 个提交各自的 `--name-only` 并统计，确认**没有任何文件出现在两个提交里** → 6 个提交均可单独 `git revert`。
+`git status --short` 只剩 `?? threejs-reference/`。
+
+【未做（按约定）】
+- **未推送远端**：只做了本地提交（用户只说"提交"，未说"推送"）。
+- **`threejs-reference/`（24 文件）保持 untracked**：用户此前未决定是否入库，不擅自处理。
+- 两个未验证路径（低性能模式切换、WebGL 上下文丢失恢复）未纳入本次提交内容，状态不变。
 
 ## 经验教训 Lessons Learned
 
@@ -2398,6 +2427,44 @@ if (before.ratio === after.ratio) bad.push('前后无差异，测量无区分度
 断言选"往返前后状态一致"（1280x800 → 1280x800），这比"返回后画面能看"严格得多，且完全确定。
 
 【适用范围】任何需要"验证 UI 行为"的桌面/Web 应用；【1】【2】适用于所有写断言与埋点的人；【3】【4】适用于 WebGL/Electron/WebView2 桌面应用的截图与像素级验证。
+- [2026-12-10 10:44] [经验教训] 提交拆分的判据是"每份可独立构建回滚"而非份数；用脚本统计文件是否跨提交来验证；commit message 写为什么与陷阱；提交≠授权推送 — 本轮（第八轮，整理提交）的可复用经验：
+
+【1｜提交拆分的正确优化目标：不是"份数符合计划"，而是"每份可独立构建与回滚"】
+既定方案是 10 个提交，实际做成 6 个。差异来自**文件级耦合**，不是我图省事：
+- `Cargo.toml` 同时含 release profile 与依赖 rev；`tauri.conf.json` 同时含 CSP 与包元数据。不拆到行级（`git add -p`）就无法分开。
+- 后端 4 项分散在高度交叉的同一批文件里（`lib.rs` 一处改两件事、`commands/asset.rs` 同时改日志与测试）。强拆会得到**依赖其他提交、单独不可编译**的提交。
+**判据**：一个提交的价值在于「能单独理解、单独构建、单独回滚」。份数只是表象。
+**验证手段（本轮实际执行，值得复用）**：写脚本收集每个提交的 `git show --format='' --name-only <sha>`，累加统计哪些文件出现在**两个及以上**提交里。
+```powershell
+$all = @{}
+foreach($c in $commits){
+  git show --format='' --name-only $c | Where-Object { $_ } | ForEach-Object {
+    if($all.ContainsKey($_)){ $all[$_] += ",$c" } else { $all[$_] = $c }
+  }
+}
+$all.GetEnumerator() | Where-Object { $_.Value -match ',' }   # 空 = 无交叉，全部可独立回滚
+```
+这比"我觉得拆得合理"硬得多。
+
+【2｜commit message 要写"为什么"与"踩过的坑"，不要复述 diff】
+本次每个 message 都带上了关键决策依据与陷阱，例如：
+- CSP 必须用 `'wasm-unsafe-eval'` —— 用 `script-src 'self'` 会让 meshopt 抛 CompileError，模型打不开；
+- 只加 `unplugin-vue-components` 却保留 `app.use(ElementPlus)` 会让按需引入**完全无效**（必须两者都改）；
+- 拆分时漏写 import 只有实机才暴露（日志 7 行掉到 1 行，模型不加载），build 成功 + 测试全绿都测不到。
+**理由**：diff 自己能说明"改了什么"，说不清"为什么"和"不这样会怎样"。半年后（或换人）看 `git log` 时，后者才是省时间的部分。
+
+【3｜提交前先看完整 diff，而不是凭记忆分组】
+本轮先跑 `git diff --stat` 逐文件看规模，再单独 `git diff src-tauri/tauri.conf.json` 确认它混了两个职责（CSP + 元数据），才决定合为一份而不是硬拆。
+**教训前置**：如果凭记忆分组，很容易把同一文件拆到两个提交里，导致 `git add -p` 半截状态、或第二份提交重复第一份的改动。
+
+【4｜"用户说提交"不等于"可以推送"】
+用户只说"提交"。本轮只做本地 `git commit`，**没有 `git push`**，并在汇报里明确写出"未推送远端 + 是否推送请告知"。
+**规则**：Git 的每一步（add / commit / push / branch / tag）都是独立授权。多走一步就是越权，且 push 往往不可撤回（远端可能已被他人拉取）。
+
+【5｜提交后必须重跑验证，不能拿"提交前跑过"当数】
+提交本身不改代码，但 `git add` 阶段容易手滑（如误把不该提交的文件加进去、或漏加导致编译缺文件）。本轮提交完成后重跑了全套：`cargo test` 65、clippy 干净、`pnpm test` 588/588、`diagnose-sfc` 15/15、`pnpm build` 成功，并确认 `git status` 只剩预期的 untracked 目录。
+
+【适用范围】任何多职责改动累积后的 Git 整理；【2】适用于所有协作项目的提交规范；【4】适用于所有需要用户显式授权的操作。
 
 ## 行动指南 Action Guide
 
@@ -2782,43 +2849,48 @@ allow_asset_paths 完成: 成功 1 条, 失败 0 条
 
 【明确不做（已有结论，别再翻案）】
 i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已删）；HDR 减张（受离线可用原则约束）。
-- [2026-12-10 10:35] [行动指南] 优先提交（33 文件跨 10 职责）；待补两项验证：低性能模式(需DPR>1且读getPixelRatio)、WebGL上下文丢失恢复；附 UI 验证可靠手段与本机 DPR=1 约束 — model-viewer 当前状态与剩余工作（2026-12-10，第七轮结束）。**所有改动仍未提交 git**：33 改 6 增（2038 插入 / 281 删除），另 untracked `threejs-reference/`（24 文件，**不要动**）。
+- [2026-12-10 10:35] [行动指南] [已替代] 提交前状态（第七轮）；拆分方案已由第八轮的 6 提交实际执行取代 — 【已被替代】本条的"工作区未提交、建议按 10 提交拆分"已失效 —— 2026-12-10 第八轮已完成提交：33 文件整理为 6 个可独立回滚的提交（`03b9532` → `dc9e25f`），工作区干净，未推送远端。当前状态与剩余工作见最新 actions 条目（标题：已提交 6 个提交）。
 
-【最高优先级：提交】
-工作区已跨约 10 项职责、积累 33 文件改动。继续叠加会让回溯与二分定位变难。**建议按职责拆 10 个提交**（提交前需问用户确认粒度）：
-① release profile + 依赖改 rev + 元数据；② 日志轮转 + 路径脱敏；③ 迁移 0003 删 granted_dirs + 文档；④ 解码器去重 + EP 按需引入；⑤ CSP + devtools feature；⑥ 受保护目录扩清单；⑦ logger + 全局错误处理；⑧ 测试补强（asset.rs/app_state.rs/asset_scope.rs/useHotkeys）；⑨ 前端文案 + a11y + loadError；⑩ ViewerEngine 拆分（含 3 新模块 + wiring 测试）。
-文档与 README 随对应功能提交，不要单开 docs 提交。
+保留仍有价值的部分：
+- **两个未验证路径**：① 低性能模式切换（本机 DPR=1 不可测，需读 `renderer.getPixelRatio()` 并制造区分度）；② WebGL 上下文丢失恢复（需 `WEBGL_lose_context` 扩展，零覆盖）。
+- **待用户决策**：推送远端、`threejs-reference/` 处置、代码签名、`Cargo.toml` 的 license。
+- **环境约束**：`pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删；`PROJECT_MEMORY.md` 受控、每次记录后需再提交；release 构建 1~2 分钟需后台跑；日志在 `~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）。
+- **实机验证口诀**：正常加载 = 7 行日志，只有 1 行 = 前端引擎构造抛错；跑前先 `Stop-Process -Force` 清残留实例。
+- [2026-12-10 10:44] [行动指南] 已提交 6 个提交（HEAD dc9e25f，未推送）；剩余：是否推送、threejs-reference 处置、代码签名与 license 待定，另两项验证待补 — model-viewer 当前状态与剩余工作（2026-12-10，第八轮：**已提交**）。
 
-【可交付产物（第七轮重新打包过，均实测）】
+【Git 状态】
+- 本地 HEAD = **`dc9e25f`**，基线 `03b9532` 之后新增 **6 个提交**：`864aee8`（发布配置加固）、`1407847`（受保护目录+删死表+日志）、`ac1f8c2`（解码器去重+EP 按需引入）、`fff6d25`（前端日志/a11y/快捷键/loadError）、`6ba4b41`（ViewerEngine 拆分）、`dc9e25f`（文档+项目记忆）。
+- **未推送远端**（用户只说"提交"）。若需推送：`git push`，届时本地领先 origin/main 6 个提交。
+- 工作区**干净**，`git status --short` 仅剩 `?? threejs-reference/`。
+- 6 个提交**无文件交叉**，均可单独 `git revert`（已用脚本验证）。
+
+【待用户决策（都是非技术问题）】
+1. **是否推送远端**。历史记忆提过 push 可能需放宽沙箱（遇网络/权限拦截时按该条处理）。
+2. **`threejs-reference/`（24 文件）的处置**：入库 / 加 `.gitignore` / 保持现状。用户此前一直未决定，**不要擅自处理**。
+3. **代码签名**：exe 与 NSIS 安装包均 `NotSigned`，SmartScreen 会拦，首次运行提示"未知发布者"（README 已写明是预期）。需 OV/EV 证书 + `bundle.windows.certificateThumbprint` 或 `signCommand`。
+4. **`src-tauri/Cargo.toml` 的 `license = ""`** 为空，发布合规需补，但要先问选哪个协议。
+
+【两个仍未验证的路径（若继续做技术工作，优先补这两项）】
+1. **低性能模式切换的运行期效果** —— 本机 `devicePixelRatio = 1`，而该模式作用正是把像素比压到 1，**前后无差异、不可测**。
+   正确验法：直接读 `renderer.getPixelRatio()`（不要用 `canvas.width / clientWidth` 反推）；需 DPR > 1 的环境，或临时调高 `pixelRatioLimit` 制造区分度。
+   **探针必须先证明自己测量有区分度**：前后无差异时不能判"通过"，要区分"功能失效"与"测量盲区"（第七轮探针就是因为断言方向反了而空转通过）。
+2. **WebGL 上下文丢失恢复** —— 零覆盖。做法：`canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()`，确认 `onContextLost` 被调用、界面有提示、`restoreContext()` 后恢复渲染。
+
+【可交付产物（提交前实测，产物本身未变）】
 - `src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe` — **14.75 MB**，`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`
 - `src-tauri/target/release/model-viewer.exe` — **17.40 MB**
-- 质量基线：`cargo test` **65 passed**、clippy 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15、`pnpm build` 与 `pnpm tauri build`（NSIS）成功
-
-【两个仍未验证的路径（若继续，优先补）】
-1. **低性能模式切换的运行期效果**（DPR=1 环境下不可测）。正确验法：直接读 `renderer.getPixelRatio()`（不要反推 canvas buffer），并需要 DPR > 1 的环境，或临时调高 `pixelRatioLimit` 制造区分度。探针必须**先证明测量有区分度**（前后无差异时不能判通过，要区分"功能失效"与"测量盲区"）。
-2. **WebGL 上下文丢失恢复**：零覆盖。需主动触发 `WEBGL_lose_context` 扩展（`canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()`），然后确认 `onContextLost` 回调被调用、界面给出提示、`restoreContext()` 后能恢复渲染。
-
-【待用户决策（非技术问题）】
-- **代码签名**：exe 与安装包均 `NotSigned`，SmartScreen 会拦，首次运行提示"未知发布者"（README 已写明）。需 OV/EV 证书 + `bundle.windows.certificateThumbprint` 或 `signCommand`。
-- **`Cargo.toml` 的 `license = ""`** 为空，发布合规需补，需先问选哪个协议。
-
-【实机验证口诀（已固化，每轮都用）】
-正常启动加载一个模型 = **7 行日志**（app initialised → startup_model_path → probe_model_file 开始/完成 → allow_asset_paths 开始 → 授权成功 → allow_asset_paths 完成）。**只有 1 行 = 前端引擎构造抛错**（如漏 import 的 ReferenceError）。
-配套：① 跑之前 `Get-Process -Name model-viewer | Stop-Process -Force`（残留实例会被单实例插件拦住，参数被转发，表现为"启动后空态"，易误判成代码坏了）；② build 成功 + 测试全绿 ≠ 验证通过。
-
-【UI 验证的可靠手段（本轮进一步确认）】
-- **页内 DOM 探针 + 读日志** 是唯一可靠路径：`src/utils/xxx.tmp.js` + `main.js` 里 `setTimeout` 动态 import，结果用 `logFrontend` 写进 app.log；验证完删文件并复查无残留。
-- **不要依赖窗口抢焦点**（`SetForegroundWindow` 常被 Windows 前台锁拒绝，本轮 12 次全失败）。
-- **截屏要截窗口不要全屏**：`GetWindowRect` + `CopyFromScreen(rect)`；P/Invoke 带 `out RECT` 要用 `-TypeDefinition` 完整 C# 声明；PowerShell 变量名不区分大小写（`$h` 会互相覆盖）。
-- **验证切页/暂停恢复**：走真实 UI 交互（`.click()` 进设置页触发 keep-alive），不要直接调 `engine.suspend()`——后者只验函数，不验接线。
+- 质量基线（提交后重跑）：`cargo test` **65 passed**、clippy 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15、`pnpm build` 成功
 
 【环境约束（务必保持）】
 - `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall 子进程 spawn 被拒）。
-- `PROJECT_MEMORY.md` 每记录后需再提交（受控文件）。
-- `threejs-reference/`（24 文件）仍 untracked，用户未决定是否入库，**不要擅自处理**。
+- `PROJECT_MEMORY.md` 是受控文件：**每次 memoir 记录后都要再提交一次**，否则工作区会脏。
 - release 构建 **1~2 分钟**（`lto` + `codegen-units=1`），后台跑并留足超时。
 - 日志：`~/.model-viewer/app/app.log`，2 MB × 保 5 份，时间戳 **UTC**（有意，换格式稳定）；只记末段文件名（`paths::log_target`），完整路径只在返回给前端的错误信息里。
 - 实机验证模型：`G:\.cache\测试文件\models\茶壶.glb`（17.8 MB，含贴图）。本机 `devicePixelRatio = 1`、屏幕 3440x1440。
+
+【实机验证口诀（已固化）】
+正常启动加载模型 = **7 行日志**（app initialised → startup_model_path → probe_model_file 开始/完成 → allow_asset_paths 开始 → 授权成功 → allow_asset_paths 完成）。**只有 1 行 = 前端引擎构造抛错**。
+配套：跑之前 `Get-Process -Name model-viewer | Stop-Process -Force`（残留实例会被单实例插件拦住，参数被转发，表现为"启动后空态"）；build 成功 + 测试全绿 ≠ 验证通过。
 
 【明确不做（已有结论，别再翻案）】
 i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已删）；HDR 减张（受"必须离线可用"约束）。
