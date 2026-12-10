@@ -1283,6 +1283,41 @@ threejs-reference/
 【当前状态】本地与远端一致于 `7847cec`，累计 10 个提交入库。v1.0.0 可交付：安装包 14.75 MB、exe 17.40 MB、`FileVersion`/`ProductVersion` = 1.0.0、`LegalCopyright` = `Copyright © 2026 shinezer0`、`license = MIT`（Cargo/metadata 与 package.json 均已确认）。
 
 【仅剩的技术待办（不需要用户决策）】① 低性能模式切换的运行期效果（本机 DPR=1 无可观测差异，需制造区分度）；② WebGL 上下文丢失恢复（零覆盖）。已向用户询问是否继续，**用户尚未回答** —— 不得当成已同意。
+- [2026-12-10 11:27] [工作记录] 两项遗留验证完成：低性能模式确认通过（上限3→1→3、MSAA 4→0→4）；WebGL 上下文丢失查出真实缺陷（丢失期间帧数 70→160 空转、且无 restored 处理）并修复，新增 7 单测 — model-viewer 第十三轮：完成两项遗留验证，**第二项查出真实缺陷并修复**。已提交推送（`a6e9042`）。
+
+【① 低性能模式切换 —— 验证通过】
+前一次验不出来是**测量条件问题**：本机 `devicePixelRatio = 1`，而该模式作用正是把像素比压到 1，开关前后无可观测差异。
+**两个关键手段**：
+1. **自建隔离引擎实例**：`new ViewerEngine(离屏容器 host, {maxPixelRatio: 3, lowPerformance: false})`，`host` 用 `position:fixed;left:-9999px` 挂在 body 上。不碰用户正在看的画面，也不必从 Vue 内部挖引用（发现 `Viewer.vue` 的 `engineRef` 是普通 `shallowRef`，**没有 provide**，外部拿不到 —— 我最初的假设是错的，查证后改用隔离实例）。
+2. **制造区分度**：先 `setMaxPixelRatio(3)`，让常规态上限为 3，此时开关能否压到 1 才是可判定的因果。
+实测：`基准 low=false limit=3 samples=4` → `开启 low=true limit=1 samples=0` → `重复开启 changed=false`（幂等）→ `关闭 low=false limit=3 samples=4`（完全恢复）→ `dispose 后容器已移除=true`。
+判据读 `getPerfSnapshot()`（`pixelRatioLimit` 是 getter、`lowPerformance`、`postFx.samples`），**不用** `canvas.width/clientWidth` 反推。
+
+【② WebGL 上下文丢失 —— 查出真实缺陷并修复】
+用 `canvas.getContext('webgl2').getExtension('WEBGL_lose_context')` 主动触发，**逐阶段采样** `renderedFrames`。
+**发现的缺陷**：丢失窗口内帧数仍在递增（**70 → 160**）。
+**根因**：WebGL 规范规定上下文丢失后所有 GL 调用是**静默的无效操作** —— `renderer.render()` 不抛错也不出图，于是 `renderFrame()` 照常走到 `renderedFrames += 1`，循环继续空转。后果：① `renderedFrames` 是"0 表示从未出图"的排障关键指标，空转把它变成假数据；② 持续空转烧 CPU。
+**更严重**：**完全没有 `webglcontextrestored` 处理** —— 上下文被浏览器重建后没人清标记、没人重新排帧，画面不会自己回来，用户只能重启应用。
+
+**修复（3 个文件）**：
+- `src/core/three/ViewerEngine.js`：构造函数新增 `this.contextLost = false`；`renderFrame()` 开头 `if (this.contextLost) return`（不渲染不计数）；`getPerfSnapshot()` 暴露 `contextLost` 便于排障。
+- `src/core/three/engineEvents.js`：丢失回调里 `engine.contextLost = true; engine.stop()`；**新增 `webglcontextrestored` 监听**（清标记 + `noteActivity()` 重新排帧，GPU 资源由 three 重建）；`unbindActivityEvents` 同步摘除恢复监听（保持绑定/解绑成对）。
+- **新增 `src/core/three/engineEvents.test.js`（7 个纯 DOM 单测）**：用假 canvas（Map 存监听器）+ 假 engine 对象，锁住"丢失时置标记并 stop、必须 preventDefault、恢复时清标记并唤醒、解绑后不再触达回调、重复解绑幂等"。
+
+【验证（全部实测）】
+- **修复后复测**：丢失窗口 `f0=46 → f1=46 → f2=46`（**完全冻结**，原 70→160）；恢复后 `106 → 197` 正常出图。
+- **反向验证**：临时回退 `engine.contextLost = true; engine.stop()` 两行 → 7 个测试中 **2 个转红** → 还原后全绿。确认守卫不是空转。
+- `cargo test` **65**、clippy 干净、`pnpm test` **595/595**（51 文件，588→595）、`diagnose-sfc` 15/15。
+- 重新打包：安装包 **14.75 MB**、exe **17.40 MB**（未变）；实机 7 行日志、0 ERROR/WARN、无探针残留（探针文件与 `main.js` 临时调用均已清除）。
+
+【文档同步】`docs/设计文档.md` 故障表第 6 行原文写"提供重建渲染器（降低质量）"——**实际从未实现**，已改写为：丢失时 preventDefault + 置标记 + stop 停循环（附"为什么必须停"的实测数据），恢复时清标记重新排帧。这是"文档承诺了但代码没做"的典型，顺手修正。
+
+【提交与推送】
+- `86c4865` `fix(engine): WebGL 上下文丢失后不再空转，并支持恢复后继续渲染`（3 文件：修复 + 测试）
+- `a6e9042` `docs: 更新上下文丢失处理说明（停循环原因 + 恢复流程），并同步项目记忆`
+- 推送 `7847cec..a6e9042`；重新 fetch 后本地与远端均为 `a6e9042`；工作区**完全干净**。
+
+【未覆盖（已写进代码注释）】`antialias` 是 WebGLRenderer 构造参数、运行时改不了，故"低性能模式关闭直渲抗锯齿"只能靠重建引擎生效，不在本轮验证范围。上下文恢复后的 GPU 资源重建依赖 three 自身；真实驱动崩溃场景比显式 `loseContext()` 更复杂。
 
 ## 经验教训 Lessons Learned
 
@@ -2672,6 +2707,48 @@ git rev-parse HEAD
 **这是既定流程**：每次 memoir 收尾都会写入 `PROJECT_MEMORY.md`，所以"提交数 = 功能提交 + 1"是常态，不是失误。
 
 【适用范围】任何开源前的许可证规范化；【2】适用于所有配置文件改动；【3】适用于含第三方素材/依赖的项目声明授权范围。
+- [2026-12-10 11:27] [经验教训] WebGL 丢失后 GL 调用是静默 no-op（try/catch 抓不到、帧数计数会变成假数据）；验证时序要逐阶段采样；修完必做反向验证；不必挖框架内部状态，自建隔离实例更干净 — 本轮（第十三轮）最有价值的经验：**如何把一条"零覆盖"路径查出真缺陷**。
+
+【1｜WebGL 上下文丢失后所有 GL 调用都是"静默无效操作" —— 这是本轮缺陷的根因】
+规范行为：`webglcontextlost` 之后，`gl.drawArrays` / `gl.clear` 等**全部变成 no-op**，不抛异常、不返回错误。three 的 `renderer.render()` 同理。
+**衍生后果（很多项目都有同样的坑）**：
+- 渲染循环会继续每帧跑，**空转烧 CPU**；
+- 所有"渲染成功就 +1"的计数器（本项目 `renderedFrames`）**继续递增，变成假数据**；
+- 于是排障时看到"帧数在涨"会误判"渲染正常"，而实际屏幕全黑。
+**通用防御**：凡是有渲染循环 + 帧数统计的地方，都要在循环入口显式判 `contextLost` 并 return；光靠 try/catch 抓不到，因为根本不抛错。
+
+【2｜"发现缺陷"的关键手段：逐阶段采样，而不是只比首尾】
+上一版探针只比"恢复前后"，帧数从 31 涨到 272，我无法区分"丢失期间空转"与"恢复后补帧"，那次只能报"链路通过"。
+这一版在**丢失窗口内单独取两次样本**（f0→f1→f2，间隔 1.2s），才看清 `70 → 160` 的递增发生在丢失期间。
+**通则**：验证时序类行为时，"首尾对比"几乎总是信息不足；要在**每个阶段边界取样**，并明确每个阶段"预期增/不减"。
+
+【3｜把"测量无区分度"和"功能失效"分开，是本轮的转折点】
+低性能模式第一次验不出，我最初按"功能可能没生效"的路线排查。真正的解法是两步：
+1. **先自证测量有区分度**：先 `setMaxPixelRatio(3)`，让常规态上限是 3；如果基准就是 1，就 `warn` 跳过而不是判通过；
+2. **再验证因果**：开关后能否 3→1，关闭能否 1→3。
+**教训**：探针里必须有一条"如果测量本身没有区分度，就不能下结论"的分支，否则会产出漂亮的假结论（第七轮就踩过这个：断言 `ratio > 1.01` 在 DPR=1 时恒不成立，空转通过）。
+
+【4｜验证别去挖框架内部状态，自己造一个隔离实例更干净】
+我先假设 `Viewer.vue` 用 `provide('viewerEngine')` 暴露引擎，写了从 `#app.__vue_app__._context.provides` 反查的逻辑 —— **查证后发现根本没有 provide**（`engineRef` 只是普通 `shallowRef`）。
+**改用的办法**：探针里 `new ViewerEngine(离屏容器, opts)` 自建实例，容器用 `position:fixed;left:-9999px;width:320px;height:240px`。
+优点：① 不碰用户正在看的画面（万一验证把引擎搞崩，用户无感）；② 不依赖框架内部结构，稳定；③ 探针结束 `dispose()` + `host.remove()` 即可完全回收。
+**前提**：被验对象要能不依赖真实业务数据构造（本引擎构造不需要模型，满足）。
+
+【5｜修完必须做"反向验证"，否则不知道测试是否在守卫】
+新建 `engineEvents.test.js` 后，我临时把 `engine.contextLost = true; engine.stop()` 两行删掉，确认 **7 个用例里 2 个转红**，再还原。
+**理由**：新写的测试天然可能"恰好通过"（断言写松、路径没覆盖）。只有"故意破坏→变红"才能证明它真的在守这条逻辑。本轮如果跳过这步，那两个用例很可能只是形式。
+
+【6｜纯 DOM 事件模块可以无 WebGL 单测】
+`engineEvents.js` 只依赖 `engine.canvas.addEventListener/removeEventListener` 与 `engine.stop/noteActivity/onContextLost`。
+造两个假对象即可：假 canvas 用 `Map<eventName, Set<handler>>` 真实模拟 add/remove；假 engine 用 `vi.fn()`。
+覆盖点：丢失置标记+stop、必须 `preventDefault`（否则浏览器不尝试恢复）、恢复清标记+唤醒、`disposed` 时不动作、解绑后不再触达回调、重复解绑幂等。
+**价值**：这条链路原本零覆盖，现在有 7 个秒级测试，且不需要 WebGL 环境。
+
+【7｜顺手修正"文档承诺了但代码没做"的地方】
+设计文档故障表写"提供重建渲染器（降低质量）"，但代码里从来没实现过。修复实际功能后同步改了文档，并写清"为什么必须停循环"的实测数据。
+**教训**：验证某条路径时，顺手核对文档对它的承诺 —— 这类"文档超前于实现"的偏差，往往就藏在你正在验证的那一块。
+
+【适用范围】所有 WebGL / canvas 渲染项目的上下文丢失处理；【2】【3】适用于任何时序与开关类验证；【5】适用于所有新写的守卫测试。
 
 ## 行动指南 Action Guide
 
@@ -3078,36 +3155,43 @@ i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目�
 - **两个未验证路径**：① 低性能模式切换（本机 DPR=1 不可测，需读 `renderer.getPixelRatio()` 并制造区分度，探针须先证明测量有区分度）；② WebGL 上下文丢失恢复（需 `WEBGL_lose_context`，零覆盖）。
 - **环境约束**：`pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删；`PROJECT_MEMORY.md` 受控、每次记忆后需一并提交；release 构建 1~2 分钟需后台跑；日志在 `~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）。
 - **实机验证口诀**：正常加载 = 7 行日志，只有 1 行 = 前端引擎构造抛错；跑前先 `Stop-Process -Force` 清残留实例。
-- [2026-12-10 10:50] [行动指南] 已落实不签名+MIT（HEAD 7847cec，工作区干净）；剩余仅两项技术验证待用户点头：低性能模式（需DPR>1）、WebGL上下文丢失（零覆盖） — model-viewer 当前状态（截至 2026-12-10 第十二轮）。**两项决策已落实**：不签名 + MIT 许可证。
+- [2026-12-10 10:50] [行动指南] 技术债已清空（HEAD a6e9042、工作区干净、MIT+不签名已落实）；第十三轮补完两项验证并修复上下文丢失缺陷，测试 595/595 — model-viewer 当前状态（截至 2026-12-10 第十三轮）。**所有已知技术债已清空，两项遗留验证均已完成。**
 
 【Git 与产物（实测）】
-- 本地 = 远端 `origin/main` = **`7847cec`**，工作区**完全干净**（无 modified、无 untracked）。累计 **10 个提交**入库。
+- 本地 = 远端 `origin/main` = **`a6e9042`**，工作区**完全干净**（无 modified、无 untracked）。累计 **12 个提交**入库。
 - 安装包 **14.75 MB**、exe **17.40 MB**；`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`。
-- **许可证 MIT**：`LICENSE` 文件存在（标准全文，Copyright (c) 2026 shinezer0）；`Cargo.toml` 的 `license = "MIT"`（`cargo metadata` 已确认被 cargo 识别）；`package.json` 有 `"license": "MIT"` 且保留 `"private": true`（防误 publish，两者不冲突）；README 有「许可证」小节。
-- **代码签名：按用户决定不做**。exe 与 installer 均 `NotSigned`；README 已写明 Windows 首次运行提示"未知发布者"是预期行为，点「更多信息 → 仍要运行」即可。
-- 质量基线：`cargo test` **65**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15。
+- 许可证 **MIT**（LICENSE 文件 + Cargo.toml + package.json + README 四处齐备）；**不做代码签名**（用户已决定，exe 与安装包均 `NotSigned`，README 写明是预期）。
+- 质量基线：`cargo test` **65**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **595/595**（**51 文件**）、`diagnose-sfc` 15/15。
 
-【仅剩的技术待办（不需要用户决策，等用户点头即可做）】
-1. **低性能模式切换是否真生效** —— 本机 `devicePixelRatio = 1`，而该模式作用正是把像素比压到 1，**前后无可观测差异，属测量条件限制而非缺陷**。
-   验法：读 `renderer.getPixelRatio()`（**勿用** `canvas.width/clientWidth` 反推）；需 DPR>1 环境或临时调高 `pixelRatioLimit` 制造区分度；**探针须先自证测量有区分度**（第七轮踩过：断言方向反了导致空转通过）。
-2. **WebGL 上下文丢失恢复** —— **真实测试盲区、零覆盖**。验法：`canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()`，确认 `onContextLost` 被调用、界面给出提示、`restoreContext()` 后恢复渲染。
-**注意**：已向用户询问是否继续做这两项，**用户尚未回答**，不得当成已同意。
+【第十三轮完成的两项验证（结论）】
+1. **低性能模式切换 —— 通过**。隔离引擎实例 + 先 `setMaxPixelRatio(3)` 制造区分度：`基准 limit=3 samples=4` → `开启 limit=1 samples=0` → `重复开启 changed=false`（幂等）→ `关闭 limit=3 samples=4`（恢复）→ `dispose` 干净。
+2. **WebGL 上下文丢失 —— 查出真实缺陷并修复**。原缺陷：丢失期间帧数仍递增（70→160，因为 GL 调用是静默 no-op）、且**完全没有 `webglcontextrestored` 处理**（画面不会自恢复，只能重启应用）。
+   修复后：丢失窗口 `46→46→46`（冻结）、恢复后 `106→197`（正常出图）。
+   涉及文件：`ViewerEngine.js`（`contextLost` 标记 + `renderFrame` 早退 + 快照暴露）、`engineEvents.js`（丢失时 stop、新增 restored 监听、解绑成对）、**新增 `engineEvents.test.js` 7 个纯 DOM 单测**、`docs/设计文档.md` 故障表第 6 行（原文承诺"提供重建渲染器"实际未实现，已改写）。
+
+【仍不确定/未覆盖（已写进代码注释，非待办）】
+- `antialias` 是 WebGLRenderer 构造参数、运行时改不了 → 低性能模式对"直渲路径抗锯齿"的影响只能靠重建引擎生效，不在验证范围。
+- 上下文恢复后的 GPU 资源重建依赖 three 自身；真实驱动崩溃场景比显式 `loseContext()` 更复杂。
+
+【下一步（若继续）】没有明确的技术待办了。可选方向：
+- 用真实场景复核一次（跳设置页再返回、切换低性能开关、观察是否有异常）—— 保持信心；
+- 或按用户需要继续功能迭代。
 
 【环境约束（务必保持）】
 - `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall spawn 被拒）。
-- **`PROJECT_MEMORY.md` 是受控文件**：每次 memoir 记录后工作区必多一处改动，下次提交需**单独带上**（因此"提交数 = 功能提交 + 1"是常态）。
-- `.gitignore` 中 `public/draco`、`public/basis`、`benchmark-models`、`assets/hdr/`、`threejs-reference/` 均不入库；**`public/hdr`（8 张 / 22 MB 内置压缩版）必须入库**，规则用根目录锚定避免误伤。
+- **`PROJECT_MEMORY.md` 是受控文件**：每次 memoir 记录后工作区必多一处改动，下次提交需**单独带上**（"提交数 = 功能提交 + 1"是常态）。
+- `.gitignore` 中 `public/draco`、`public/basis`、`benchmark-models`、`assets/hdr/`、`threejs-reference/` 均不入库；**`public/hdr`（8 张 / 22 MB 内置压缩版）必须入库**。
 - release 构建 **1~2 分钟**（`lto` + `codegen-units=1`），后台跑并留足超时。
-- 日志：`~/.model-viewer/app/app.log`，2 MB × 保 5 份，时间戳 **UTC**（有意，换格式稳定）；只记末段文件名（`paths::log_target`），完整路径只在返回给前端的错误信息里。
-- 实机验证模型：`G:\.cache\测试文件\models\茶壶.glb`（17.8 MB，含贴图）。本机 DPR=1、屏幕 3440x1440。
-- 远端 SSH 协议，本机推送无沙箱拦截。
+- 日志：`~/.model-viewer/app/app.log`，2 MB × 保 5 份，时间戳 **UTC**；只记末段文件名（`paths::log_target`）。
+- 实机验证模型：`G:\.cache\测试文件\models\茶壶.glb`（17.8 MB）。本机 **DPR=1**、屏幕 3440x1440。
+- 远端 SSH 协议，推送无沙箱拦截。
 
-【实机验证口诀（已固化，每轮都用）】
-正常启动加载模型 = **7 行日志**（app initialised → startup_model_path → probe_model_file 开始/完成 → allow_asset_paths 开始 → 授权成功 → allow_asset_paths 完成）。**只有 1 行 = 前端引擎构造抛错**（如漏 import 的 ReferenceError）。
-配套：跑之前先 `Get-Process -Name model-viewer | Stop-Process -Force` 清残留实例（否则参数被转发给旧实例，表现为"启动后空态"）；build 成功 + 测试全绿 + 单测通过 ≠ 验证通过。
+【实机验证口诀（已固化）】
+正常启动加载模型 = **7 行日志**；**只有 1 行 = 前端引擎构造抛错**。跑前先 `Get-Process -Name model-viewer | Stop-Process -Force` 清残留实例（否则参数被转发，表现为"启动后空态"）。
+**探针做法**：`src/utils/xxx.tmp.js` + `main.js` 里 `setTimeout` 动态 import，结果用 `logFrontend` 写进 app.log；验证完删文件 + 还原 main.js + 复查无残留。**探针优先用隔离实例**（离屏容器自建引擎），不碰用户画面。
 
 【明确不做（已有结论，别再翻案）】
-i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已由迁移 0003 删除）；HDR 减张/降分辨率（受"桌面版必须离线可用"原则约束）；代码签名（用户 2026-12-10 决定不做）。
+i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已删）；HDR 减张（受"必须离线可用"约束）；代码签名（用户 2026-12-10 决定不做）。
 
 ## 备注 Notes
 
