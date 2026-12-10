@@ -902,6 +902,294 @@ const appVersion = __APP_VERSION__
 【验证】`pnpm test` **577/577（49 文件）**、`cargo test` **48/48**、`cargo check` 通过（30.4s，印证 Cargo.toml 的 1.0.0 合法）、`diagnose-sfc.cjs` 15/15（Settings 绑定 28→29）、`pnpm build` 成功且产物含 `1.0.0`。
 
 【环境】`cargo check` / `cargo test` / `pnpm build` 在 danger-full-access 下正常；`git push` 直接成功，无需升级。工作区干净，`threejs-reference/` 仍 untracked 未处理。
+- [2026-12-09 16:51] [工作记录] v1.0.0 打包完成（远端 03b9532）：产物 ModelViewer_1.0.0_x64-setup.exe 16.27 MB，四项版本核对全过 — model-viewer **v1.0.0 已打包完成**（2026-12-09，远端 **03b9532**）。
+
+【实际执行顺序：先提交推送，再打包】
+1. 提交 `218dbc9` `chore(memory):` 1.0.0 版本更新的操作要点（当时工作区只有 `PROJECT_MEMORY.md` 一处未提交，其余早已在远端）；
+2. 推送 `3374224..218dbc9`，双向哈希一致；
+3. `pnpm tauri build` 后台执行，成功；
+4. 打包后补提交 `03b9532` `docs:` 记录打包结果（§50.4 由"仍未打包"改为已完成 + README 同步）。
+
+【打包产物】
+```
+src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe   16.27 MB   16:50:11
+```
+`nsis/` 目录现在**同时存在 `ModelViewer_0.1.0_x64-setup.exe` 与 `ModelViewer_1.0.0_x64-setup.exe`**（前者是今天 16:27 的历史产物）。旧包不影响安装，装新版用 1.0.0。
+
+【四项版本核对（都实测，不是看文件名）】
+| 核对项 | 结果 |
+|---|---|
+| Cargo 编译日志 | `Compiling model-viewer v1.0.0` → `Finished release profile in 36.77s` |
+| 安装包文件名 | `ModelViewer_1.0.0_x64-setup.exe` |
+| 安装包 `FileVersion` / `ProductVersion` | **1.0.0 / 1.0.0** |
+| `release/model-viewer.exe` 版本 | **1.0.0**（25.65 MB） |
+| `dist/assets/Settings-*.js` 是否含 `1.0.0` | **命中**（证明 `__APP_VERSION__` 注入进了最终产物，不是只改了源码） |
+| 体积 | 16.27 MB，与 0.1.0 完全一致（版本号不改变体积，是个合理旁证） |
+
+【升级说明】已装的是 0.1.0（`D:\Programs\ModelViewer`），**直接覆盖安装即可**；两者 `identifier` 相同（`com.shinezer0.modelviewer`），注册表里只有一条「已安装的应用」记录，不会并存两条。
+
+【验证】`pnpm test` **577/577（49 文件）**、`scripts/diagnose-sfc.cjs` **15/15**；（打包流程本身已含 `pnpm build`，故未重复跑 build）。
+
+【未决事项（唯一）】`threejs-reference/`（24 文件参考包）仍 untracked —— 是否入库用户尚未决定，不要擅自处理。
+
+【发布状态】版本号 1.0.0（三处同步 + 界面构建期注入）、安装包已产出且版本核对通过、性能基准达标（10 万面 81 fps / 40 万面 74.7 fps）、装包验收四项全过。**M0~M6 全部完成，v1.0.0 可交付。**
+- [2026-12-09 17:29] [工作记录] v1.0.0 只读优化盘点：P0 安全 6 项 + P1 17 项 + P2 5 项，均为实测证据 — 对 model-viewer v1.0.0（远端 03b9532）做了只读优化盘点，**未改任何文件**（收尾时工作区仍只有 `M PROJECT_MEMORY.md` + 未跟踪 `threejs-reference/`）。验证基线：`pnpm test` 577/577(49 文件)、`cargo test` 48 passed、`cargo clippy --all-targets -D warnings` 通过、`pnpm build` 成功（报 chunk>500KB）。
+
+【P0｜安全与白给体积】
+1. `is_protected_dir`（asset_scope.rs:355-363）只拦「盘根」和「$HOME」两级 → 打开 `C:\Users\x\Documents\a.obj` 会把整个 Documents 递归授权；`C:\Users`/`%TEMP%`/`AppData` 同理。`..` 与符号链接已被 Tauri 侧拦住（SafePathBuf 拒 ParentDir、is_allowed 先 canonicalize），不必重复实现。UNC 根 `\\server\share` 未识别（未验证误判）。
+2. `csp:null` + `devtools:true` + `sql:allow-execute` 三层叠加（tauri.conf.json:22,26 / capabilities:11）。单点不致命（glTF 无 eval、项目零 v-html），但 release 带 devtools 等于控制台可直接 invoke 任意 SQL。CSP 必须放行 `asset:` 与 `http://asset.localhost`，否则模型全 403。
+3. `dist` 里 1.81 MB 解码器是死重复：`assets/draco_decoder-fzg4nYZr.js` 与 `dist/draco/draco_decoder.js` **MD5 相同**（69B56A1D…），basis wasm 同；来源是 three 模块级 `new URL('../libs/...', import.meta.url)`，而运行时已被 ModelLoader.js:100,103 的 setDecoderPath/setTranscoderPath 全覆盖。另 `dist/draco/gltf/` 745 KB 全产物**零引用**（只服务 DRACO_GLTF_CONFIG，项目未用）。
+4. Element Plus 全量注册（main.js:3,4,15）：入口 chunk 778 KB 内含 176 个 El* 标识符（ElCascader/ElUpload/ElCalendar/ElCarousel/ElTimeline/ElTransfer 全在），CSS 363 KB 内 `.el-upload` 命中 160 次；实际只用 35 个标签。按需引入估算 JS −120 KB gzip / CSS −26 KB gzip（**估算未实测**），坑：ElMessage/ElMessageBox 共 6 处函数式调用要手引样式，`dark/css-vars.css` 必须保留。
+5. 全局错误处理全空：errorHandler/window.onerror/unhandledrejection **零命中**；`@tauri-apps/plugin-log` 已装、Rust lib.rs:66-77 已配 Webview target、capability 有 log:default，但 src/ 内**从未 import** → 用户报"模型不显示"时 app.log 只有 Rust 记录。
+6. `granted_dirs` 是死表：全仓库仅 3 处命中（迁移本身、app_state.rs:5 注释、设计文档），实测 rows=0，storage 层零读写；而设计文档:245 画了"启动 SELECT 回灌"的流程。推荐删表+改文档（新 0003 append-only）；若实现则必须每次启动重新征求同意，否则等于持久化授权，与 README「只对用户主动打开的文件开放」冲突。
+
+【P1 要点】日志默认 `max_file_size=40_000`+`KeepOne`（读 crate 源码确认）→ app.log 26.8 KB/192 行，**每次启动近乎清空**（不是太大而是太小）；`LogDir` target 空转（%LOCALAPPDATA%\...\logs 文件数 0，日志被 file_name 重定向到 ~/.model-viewer/app/）；日志明文打完整路径；无 `[profile.release]`；tauri-plugin-sql 用 branch 而非 rev（锁 dac7e6f），该 fork 的 expand_tilde 有 HOME expect panic 隐患；实测 exe 与安装包 **NotSigned**、LegalCopyright 空；ViewerEngine 1327 行/65 方法（构造函数独占 252 行）；Viewer.vue 692 行；Viewer.vue:323-330 `Promise.all` 并发 6 个 load() → 6 次全表 SELECT，且 store 无 loaded 短路（Settings.vue:277 又 load 一次）；6 个 store 里 5 个 `loadError` 无 UI 出口（只有 LightingPanel.vue:4 展示）；aside 收起只 `pointer-events:none`，默认 collapsed 时首屏 Tab 会进入看不见的面板；useHotkeys 缺 `event.repeat`/`isComposing` 守卫（长按 s 连拍、IME 组字误触）；全项目 aria-label 仅 2 处（13 个纯图标按钮无可访问名）；两处过期文案（ModelInfoPanel.vue:133 "M4 补齐"、Settings.vue:192 "基准待补"）+ platform/index.js:188 U+FFFD 乱码；耦合测试用正则+字符窗口（`[\s\S]{0,320}?`）判语义；commands/asset.rs 313 行 **0 测试**，且 Rust 测试里大量 `E:\\models\\...` 未加 cfg(windows) 守卫 → 测试套件实际不可跨平台跑；open_request.rs 多选静默只取第一个。
+
+【P2】public/hdr 8 张 22.2 MB 占 dist(28.74 MB) 的 77%，默认预设 source:'room' 不读 HDR（不预载这点做对了）；无 ESLint/Prettier/.editorconfig/jsconfig/CI，package.json 无 packageManager/engines；用户可见中文约 508 条（i18n 建议不做）；el-table 是最大单项（源码 167 KB，Settings 授权表 4 列 <20 行可换原生 table）；Cargo.toml 元数据脚手架残留。
+
+【建议的最小修复集（不到一小时）】① 关 devtools + 配 CSP；② is_protected_dir 扩清单 + 拦 UNC（约 20 行+测试）；③ 全局错误处理 + 前端接 plugin-log（新增约 40 行）。之后才是体积与 ViewerEngine 拆分。
+- [2026-12-09 17:57] [工作记录] P0 安全三项已实施并真机验证：受保护目录扩清单、CSP（含 wasm-unsafe-eval）、移除 devtools feature、全局错误处理接 plugin-log — 在 model-viewer v1.0.0 上实施了上一轮盘点出的 **P0 安全三项**，全部经真机验证（未提交 git，工作区改动待用户决定）。
+
+【1｜受保护目录扩清单（asset_scope.rs）】
+原实现只有两条判定：`dir.parent().is_none()`（盘根）+ 等于 `$HOME`。后果：打开 `C:\Users\x\Documents\a.obj` 会把**整个 Documents 递归授权**给 WebView（比盘根现实得多）。现扩为五层：
+1. 盘根 / UNC 共享根（`is_root_like`：字符串层识别，因为 `\\server\share` 的 parent 语义不可靠）；
+2. 用户主目录本身；
+3. 主目录的**一层**敏感子目录（Desktop/Documents/Downloads/Pictures/Videos/Music/AppData/OneDrive + 中文名 桌面/文档/下载/图片/视频/音乐）；
+4. 系统目录清单（C:\Windows、Program Files、ProgramData、C:\Users、$Recycle.Bin、/etc、/usr、/Users、/Library…）；
+5. 其他用户家目录（父目录是 `C:\Users` 这类容器）。
+**核心判据是"该目录本身"敏感，不是"位于敏感目录下"** —— `Documents` 拒绝，但 `Documents\models` 仍可整树授权。这条让正常使用不受影响（已实测）。
+新增 4 个测试（敏感子目录/其他用户与系统目录/UNC 根/正常工程目录仍可授权），rust 测试 48→52 全过，clippy 干净。
+
+【2｜CSP：从 null 到具体策略】
+`tauri.conf.json` 的 `csp` + `devCsp`（开发模式多放 `unsafe-eval` 与 `ws://localhost:5173` HMR）。
+**踩到的真实坑**：首版 `script-src 'self'` 直接拦掉 WebAssembly —— 日志里 `CompileError: ... 'unsafe-eval' is not an allowed source`，来自 `meshopt_decoder.module-*.js`。改 `'wasm-unsafe-eval'` 后恢复（只放开 WASM，不放 JS eval）。
+最终 csp 里必须放行的：`script-src 'self' 'wasm-unsafe-eval'`、`worker-src 'self' blob:`（Draco/KTX2 用 `new Worker(URL.createObjectURL(blob))`）、`img-src/media-src/connect-src` 含 `asset:` 与 `http://asset.localhost`、`connect-src ipc: http://ipc.localhost`、`style-src 'unsafe-inline'`（Element Plus 内联样式）。
+
+【3｜devtools：改 feature 而不是改配置】
+读源码确认：wry 在 release 默认 `devtools: false`，但 `tauri-runtime-wry` **只在启用 tauri 的 `devtools` feature 时才编译** `with_devtools(webview_attributes.devtools.unwrap_or(true))`。所以：
+- 配置里不写 = release 关（安全）；
+- 配置里写 `true` = 只在开启 feature 时生效；
+- 结论：**移除 Cargo.toml 的 `devtools` feature 是唯一保证**，`tauri.conf.json` 里写什么都不影响发布版。开发模式不受影响（debug_assertions 下 wry 本来就默认开）。
+`tauri-runtime-2.11.3/src/webview.rs:456` 的 `From<&WindowConfig> for WebviewAttributes` 证实 `config.devtools` 确实被消费。
+移除 feature 后 release 二进制里 `open_devtools` 字符串消失（残留的 `internal_toggle_devtools` 只是 ACL 权限标识符，不是可调用命令）。
+
+【4｜全局错误处理 + 前端接日志】
+新增 `src/utils/logger.js`：`logFrontend(level, scope, message, error)` + `installGlobalErrorHandlers(app)`（Vue errorHandler + window.onerror + unhandledrejection）。Tauri 下动态 import `@tauri-apps/plugin-log`（后端通道 lib.rs 早已配好 Webview target、capability 有 log:default，但前端**从未调用**）；Web 端纯 console，不拉 Tauri 依赖进首屏。刻意**不调 `attachConsole()`**（会把 Rust 日志灌回 console）。替换了 4 处"失败但静默"的浮动 Promise（Viewer.vue 的启动参数/环境贴图恢复/订阅二次打开、useModelOpen 的拖放订阅与最近文件写入）。新增 9 个测试，前端 577→585 全过。
+
+【验证（都是真机，不是看代码）】
+- `cargo test` 52 passed、`clippy -D warnings` 干净、`pnpm test` 585/585、`diagnose-sfc` 15/15、`pnpm tauri build --no-bundle` 成功；
+- release 二进制启动 + 茶壶.glb（17.8 MB 带贴图）/ large-100352.stl：截图确认渲染正常，日志 0 ERROR/WARN；
+- Documents 下放模型：日志显示 `GRANT_REFUSED_PROTECTED_DIR` → 自动 `allow_asset_paths(mode=File)` 重试成功 → 模型正常渲染（降级链路完整可用）；
+- blob worker + WASM 探针（临时文件，验证后已删）：`OK`，确认 CSP 不会打断 Draco/KTX2 解码。
+
+【未验证】手头没有 Draco/KTX2 压缩模型，该路径用等价探针覆盖而非真实模型；只测了 release，未在 `pnpm tauri dev` 下验证 devCsp 与 HMR；`granted_dirs` 死表、日志轮转、`[profile.release]`、ViewerEngine 拆分本轮未动。
+- [2026-12-10 08:42] [工作记录] 第二轮优化实施：日志轮转+脱敏、删 granted_dirs 死表、解码器去重 −1.8MB、EP 按需引入（JS −21.8% / CSS −48.8%） — model-viewer 第二轮优化实施（2026-12-10，接续 P0 安全三项）。**改动未提交 git**，工作区累计 23 改 3 增。
+
+【① 日志轮转（lib.rs）】
+插件默认 `max_file_size = 40_000` + `RotationStrategy::KeepOne`（crate 源码 `tauri-plugin-log-2.9.1/src/lib.rs:51-52`），真实现象不是"日志太大"而是**每次启动近乎清空**。改为 `.max_file_size(2*1024*1024).rotation_strategy(KeepSome(5))`；同时删掉 `TargetKind::LogDir`（实测 `%LOCALAPPDATA%\com.shinezer0.modelviewer\logs` 文件数恒为 0，是空转 target），只保留 `Folder{path: app_dir, file_name: Some("app")}`。
+**踩坑**：顺手加的 `.timezone_strategy(UseLocal)` 会**顺带覆盖日志格式**（源码 `lib.rs:476-485`：该 setter 内部重建 dispatch 并用 `"{}[{}][{}] {}"`，顺序是 时间→级别→模块），而默认格式是 时间→模块→级别。实测两次启动格式不一致。已移除该 setter，保持 UTC + 格式稳定。
+**轮转实测**：用 12000 行填充把 app.log 顶到 2.6 MB → 启动后转为 `app_2026-12-10_00-29-08.log`，新 `app.log` 从 0.2 KB 开始；测试填充行与轮转文件已清理，257 行真实历史完好。
+
+【② 日志路径脱敏（paths.rs 新增 log_target）】
+日志明文含完整用户路径。新增 `pub fn log_target(path: &Path) -> String`：只返回末段文件名，目录加尾分隔符以便区分，无末段时返回 `<根目录>`（**注意**：`E:\` 的 `file_name()` 返回 None，不能在后面对"占位符"再加分隔符，否则得到 `<根目录>\`）。覆盖 9 处：`asset.rs`（probe 开始/授权失败/授权成功及目录/落地失败/撤销失败）、`environment.rs`、`screenshot.rs`（开始与完成）、`open_request.rs`、`lib.rs`（重复启动的 argv）。
+**保留边界**：完整路径仍留在**返回给前端的错误信息**里（用户自己看得见自己的路径）。
+**实测**：新日志为 `probe_model_file 开始: 茶壶.glb`、`目录=Some("models\\")`，无盘符无用户名。
+
+【③ 删除 granted_dirs 死表】
+新增 `src-tauri/migrations/0003_drop_granted_dirs.sql`（append-only，只 DROP），lib.rs 注册 version 4。选**删表而非实现**：启动回灌 = 把上次用过的目录整树开放且用户本次未同意，与安全承诺冲突。
+**实测**：启动前表存在（0 行），启动后表消失、`_sqlx_migrations` 出现 v4，**17 条 viewer_settings + 40 条 recent_files 完好**。
+同步改文档：设计文档 §5.2（mermaid 重画为"按需授权"流程）、§14.2 第 5 条、表结构段、架构图 DB 节点、§14.1 后端行；README 第 47 行补"授权仅本次运行有效 + 受保护目录退化规则"。app_state.rs 头部注释改写（原文声称"持久化由前端写入 granted_dirs"，是错的）。
+
+【④ 解码器重复负载裁剪（−1.8 MB）】
+- `scripts/copy-decoders.mjs` 不再 `cp -r` 整目录，改为**显式文件清单**（draco: draco_wasm_wrapper.js/draco_decoder.wasm/draco_decoder.js/README.md；basis: basis_transcoder.js/.wasm），因此 `public/draco/gltf/`（745 KB，只服务 three 的 `DRACO_GLTF_CONFIG` 导出，本项目不用）不再被复制。缺文件时**让构建失败**而非静默跳过。
+- `vite.config.js` 新增插件 `dropDuplicateDecoderAssets`：`generateBundle` 里删除 `^assets/(draco_|basis_)` 的产物（7 个，1.81 MB）。根因是 three 在**模块级** `new URL('../libs/draco/...', import.meta.url)`，Vite 必然 emit 这些 hashed 文件，而运行时已被 `setDecoderPath`/`setTranscoderPath` 覆盖。
+**实测**：dist/assets 4362→2510 KB；`dist/draco`、`dist/basis` 仍完整；DRACOLoader/KTX2Loader 仍引用运行时文件名。
+
+【⑤ Element Plus 按需引入（新增 devDep unplugin-vue-components@32.1.0）】
+**关键坑（本轮最重要的一条）**：只加 `Components({resolvers:[ElementPlusResolver({importStyle:'css'})]})` 而**保留 `app.use(ElementPlus)` 是完全无效的** —— 全量注册会把每个组件仍打进包。实测第一次只改插件时 CSS 已降（363→186 KB）但 JS 里 `ElCascader/ElUpload/ElCalendar` 仍在，删掉 `app.use(ElementPlus)` 后才真正消失。
+同时删 `import 'element-plus/dist/index.css'`（按需后各组件 style/css 自带，含 base.css 变量），**必须保留** `theme-chalk/dark/css-vars.css`（暗色唯一来源，实测 `--el-bg-color-page` 仍在产物）。
+函数式组件需手引样式：`element-plus/es/components/message/style/css`、`.../message-box/style/css`。
+
+【验证（都是实测）】
+`cargo test` **55 passed**（52+3 log_target 用例）、clippy 干净、`pnpm test` **585/585**、`diagnose-sfc` 15/15、`pnpm tauri build --no-bundle` 成功、启动加载 茶壶.glb **0 ERROR/WARN**。
+**Draco 端到端**：用 `pnpm dlx` 在 `%TEMP%` 建临时项目 + gltf-transform/draco3d 生成真实 Draco 压缩 glb，加载后 HUD 显示 **4,032 三角面**（解码失败会是 0），证明裁剪后走 public/draco 仍可用。临时目录与模型已删。
+**EP 样式探针**（临时文件，已删）：在真实 release 里检查 `document.styleSheets`，`el-message / el-message--info / el-message-box / el-overlay / el-button` 全部 OK。
+**组件完整性静态核对**：模板 35 个 el-* 全部有实现有样式；`el-descriptions-item`/`el-dropdown-item`/`el-option` 无独立根类，已核实其父级类（`__label`/`__item`）样式在产物中。
+**最终体积**：JS 2141→1674 KB（−21.8%）、CSS 363→186 KB（−48.8%）、dist 28.74→25.57 MB。
+
+【未验证】EP 按需引入的**界面肉眼验证不完整**：屏幕自动化点击侧栏/设置页未成功（窗口焦点问题），只做了静态+探针核对，建议人工点一遍 el-table/el-color-picker/el-tree 观感。日志时间仍为 UTC。
+- [2026-12-10 08:59] [工作记录] 第三轮发布质量+测试补强：release profile 使 exe −32.2%、依赖改 rev、元数据补齐并出包 14.75MB、asset.rs 补 10 测试并修复测试不可跨平台 — model-viewer 第三轮：发布质量 + 测试补强（2026-12-10）。**改动未提交 git**，工作区 24 改 3 增（新增 `src-tauri/migrations/0003_drop_granted_dirs.sql`、`src/utils/logger.js`、`src/utils/logger.test.js`）。
+
+【① release 编译优化（Cargo.toml）】
+新增 `[profile.release]`：`lto = true` + `codegen-units = 1` + `strip = true` + `panic = "abort"` + `opt-level = "s"`。
+**实测 exe 25.65 → 17.40 MB（−32.2%）**，编译时间从约 27s 升到 1~2 分钟。
+**注意取舍**：`strip = true` 去掉符号表，崩溃时拿不到有意义的 Rust backtrace；本项目 `expect` 只在启动阶段，风险可控，但要在注释里写明。
+
+【② 依赖固定 rev】`tauri-plugin-sql` 从 `branch = "v2-sql-default"` 改 `rev = "dac7e6fcd941e564ad46d5a23e3105a9d77f2c34"`（与 Cargo.lock 原锁定值一致）。`cargo check` 验证解析到同一提交（`#dac7e6fc`），语义不变但不再随上游漂移。理由写进注释：该 fork 的 `expand_tilde()` 有 `env::var("HOME").expect(...)`，Windows 下会 panic。
+
+【③ 元数据补齐】
+`Cargo.toml`：`description` 从 "A Tauri App" 改为正经描述、`authors = ["shinezer0"]`。
+`tauri.conf.json` bundle 段补 `publisher`、`copyright`、`shortDescription`、`longDescription`。
+**实测**：exe 的 `LegalCopyright` 从**空**变为 `Copyright © 2026 shinezer0`；`CompanyName = shinezer0`（来自 publisher）、`FileDescription = ModelViewer`。
+**发现**：NSIS 安装包的 `CompanyName` 本来就是空的（NSIS 不写该字段），**不是回归**，exe 里是正确的。
+
+【④ commands/asset.rs 补 10 个测试（313 行、此前 0 测试）】
+这是最敏感的 IPC 边界，`asset_scope`/`app_state` 的纯逻辑测试覆盖不到 IO 与组装分支。新增用例：
+`probe_对不存在的文件返回_file_not_found`、`probe_对目录返回_not_a_file`、`probe_无扩展名文件返回_unsupported_format`、`probe_扩展名与魔数不符时_mismatched_为真`、`probe_扩展名与魔数一致时_mismatched_为假`、`probe_返回文件名与字节数`、`prepare_grant_拒绝目录与不存在的路径`、`prepare_grant_普通目录可整树授权`、`prepare_grant_环境贴图强制退化为单文件`、`prepare_grant_无扩展名返回_unsupported_format`。
+`apply_grant` 因需要 `AppHandle` 未直接测（其幂等短路由 `app_state::covers` 的测试间接覆盖），已在模块注释里写明。
+rust 测试 **55 → 65 passed**。
+
+【⑤ 修复 Rust 测试套件不可跨平台】
+两个真实缺陷：
+- `app_state::covers` 用 `Path::starts_with`（**按路径分量**比较），而测试写死 `E:\models\sub\a.glb`；在 Unix 上反斜杠只是普通字符，整个路径是**单个分量**，"子目录被覆盖"的断言会全错。改为分平台构造器 `p(&["models","sub","a.glb"])`（`#[cfg(windows)]` 用 `E:\` 起头，否则 `/`）。
+- `ensure_dir_grantable_rejects_protected_dir_only` 只有 `#[cfg(windows)]` 分支，**非 Windows 上是零断言的绿灯**（什么都没验）。补上完整的 unix 分支。
+`plan_grant_parent_modes` 同样改成分平台（依赖 `Path::parent()` 的分隔符语义）。
+
+【验证（全部实测）】`cargo test` **65 passed**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **585/585**、`diagnose-sfc` 15/15、`pnpm tauri build`（含 NSIS）成功。
+产物：exe **17.40 MB**（改前 25.65）、NSIS 安装包 **14.75 MB**（改前 16.27）、`FileVersion`/`ProductVersion` = 1.0.0、`LegalCopyright` 已填、启动加载茶壶.glb **0 ERROR/WARN**。
+**安装包降幅（−9.3%）远小于 exe（−32.2%）**：因为安装包里约 22 MB 是内置 HDR 全景图，Rust 二进制优化只作用在剩余部分。
+`bundle/nsis/` 现在**同时存在 `ModelViewer_0.1.0_x64-setup.exe`（16.27 MB，历史）与 `ModelViewer_1.0.0_x64-setup.exe`（14.75 MB）**，装新版用 1.0.0。
+README 已补"手动覆盖安装 + 无自动更新 + 无签名会提示未知发布者"的说明。
+
+【本轮踩到的一个坑（已修）】测试里用 `std::fs::remove_file` 手动清理临时文件，**断言失败时清理被跳过**，`%TEMP%` 残留 `mv-asset-*` 文件。改用 `Drop` 守卫（`TempFile`/`TempDir` 两个 RAII 包装），断言失败也会清理；实测跑完无残留。
+
+【未做（有意）】`ViewerEngine.js`（1327 行 / 65 方法）**本轮未拆分** —— 属结构重构，风险与这批发布改动不同，留作独立一轮。EP 按需引入的界面观感仍**未经人工验收**（屏幕自动化点击未成功，只做了静态核对 + 页内样式探针）。代码签名仍未做（实测 `NotSigned`）。
+- [2026-12-10 09:26] [工作记录] 第四轮：DOM 自动化补上 EP 界面验证、快捷键双防护、侧栏 inert a11y、loadError 接上界面（测试 587、包 14.75MB 不变） — model-viewer 第四轮：验证补缺 + 一批 P1 修复（2026-12-10）。**改动未提交 git**，工作区累计 31 改 3 增（新增 `0003_drop_granted_dirs.sql`、`logger.js`、`logger.test.js`）。
+
+【① 补上 EP（Element Plus）按需引入的界面验证（前两轮遗留缺口，无代码改动）】
+前两轮用鼠标坐标点击（`SetCursorPos` + `mouse_event`）驱动界面一直失败。本轮改用**页内 DOM 自动化**：临时注入探针 `src/utils/*.tmp.js`，由 `main.js` 里 `setTimeout` 动态 import，程序化 `.click()` 切标签页 + 读 `document.styleSheets`。
+**结果**：4 个标签页全部 `click=true render=true`（模型信息/显示/光照/层级），13 个关键样式类全部存在，18/18 纯图标按钮有 aria-label。探针与 `main.js` 里的临时调用已删除。
+这证明前两轮的 EP 按需引入（删 `app.use(ElementPlus)` + 全量 CSS）**没有漏样式**。
+
+【② 文案与乱码（3 处）】
+- `src/platform/index.js` 第 189 行注释里 `这件��` → `这件事`。是 UTF-8 替换字符（U+FFFD），**编译不报错、单测测不到**，但用户在注释/界面看得到。
+- `ModelInfoPanel.vue`：`动画控制面板在 M4 补齐` → 改为说明动画控制条的实际位置（M4 早已完成，原文案过期）。
+- `Settings.vue`：`计划中：…十万级三角面的帧率基准待补` → `已完成：…10 万面 81 fps / 40 万面 74.7 fps`。
+
+【③ 快捷键双防护（useHotkeys.js）】
+`resolveHotkey` 新增两道拦截：`event.repeat` 与 `event.isComposing`。
+- `repeat`：长按 `S`（截图）会**连开多个另存为对话框**。
+- `isComposing`：中文输入法组字过程中按 `f`/`r`/`1~7` 会被误当快捷键。
+补 2 个测试，pnpm test 585 → **587**。
+
+【④ 侧栏 a11y（Viewer.vue）】
+侧栏默认 `asideCollapsed = true`，但收起样式只有 `translateX + opacity + pointer-events`，**挡不住键盘**。
+**实测证据**：收起时 `<aside>` 的 rect 仍是 **340x728**（可见），内部有 **51 个可聚焦控件**，首屏按 Tab 会直接跳进看不见的面板，焦点像是消失了。
+修复：`:inert="asideCollapsed || undefined"` + `:aria-hidden`，折叠按钮补 `aria-label`/`aria-expanded`/`aria-controls`，`<aside id="viewer-aside">` 对应。
+另补 6 个纯图标按钮的 `aria-label`（复用已有 tooltip 文案）：ModelTreePanel 5 个（显示全部/隐藏全部/恢复显示状态/清除选中/聚焦节点/切换可见性）、LightingPanel 3 个（应用主题/重命名主题/删除主题）、RecentFilesList 1 个（从列表移除）。
+**实测**：收起 `inert=true`、展开 `inert=false`、tab 可聚焦、18/18 有 aria-label。
+
+【⑤ loadError 接上界面（Settings.vue）】
+7 个 store 都暴露 `loadError`，但此前**只有 LightingPanel 把它显示出来**。其余（settings/display/animation/postfx/recent/theme）失败完全静默，用户表现为"改了设置、重启后没生效"，无从判断是没保存还是保存失败。
+改为设置页顶部 `computed storeLoadErrors` 汇总展示（去重、逐条 `el-alert`），并 import 那 3 个此前未引用的 store（animation/postfx/recent）只为读 loadError。
+
+【验证（全部实测）】`cargo test` **65 passed**、clippy 干净、`pnpm test` **587/587**、`diagnose-sfc` 15/15、`pnpm tauri build`（NSIS）成功。
+产物未变：安装包 **14.75 MB**、exe **17.40 MB**、`FileVersion`/`ProductVersion` = 1.0.0、`LegalCopyright` 已填。
+冒烟：茶壶.glb 正常，7 行日志、0 ERROR/WARN、无探针残留。
+
+【本轮最重要的过程教训：a11y 探针连改 3 版才得出正确结论，前两版都是探针自己撒谎】
+- v1/v2 用 `offsetParent !== null` 判可见性 → 侧栏是 `position:fixed`，**所有后代的 offsetParent 恒为 null**，误报"可见按钮 0 个"。
+- v2 用 `aside.querySelector('button')` 取按钮 → 抓到的是**非活动 tab-pane** 里的按钮（`el-tabs` 未激活页 `display:none`），误报"展开后无法聚焦"。
+- v3 换 `getClientRects().length + boundingRect` 仍报 0，因为默认激活的"模型信息"页本来就**没有图标按钮**，0 是正确状态。
+- v5 改测**始终可见的 tab 头**（`.el-tabs__item`）才通过。
+**结论：验证脚本自身也会撒谎。探针报错时，先证明探针是对的，再怀疑被验证的代码。** 直接打印具体测量值（rect/display/transform/opacity）比看布尔断言快得多。
+- [2026-12-10 09:44] [工作记录] 第五轮：ViewerEngine 拆分前 2 批（1493→1258 行，抽出 enginePipeline/engineEvents，API 63 方法零变化，wiring 守卫扩到全部模块） — model-viewer 第五轮：`ViewerEngine.js` 渐进拆分（前 2 批）。**改动未提交 git**，工作区累计 33 改 5 增（新增 `0003_drop_granted_dirs.sql`、`logger.js`、`logger.test.js`、`enginePipeline.js`、`engineEvents.js`），另 untracked `threejs-reference/`。
+
+【改动前现状】`src/core/three/ViewerEngine.js` 1493 行，其中构造函数独占约 250 行，混了 7 类职责（状态初始化 / GL 管线 / 光照装置 / 循环调度 / 尺寸观察 / 事件绑定 / 首帧同步）。
+
+【① 抽出 GL 管线装配 → 新建 `src/core/three/enginePipeline.js`（96 行）】
+导出 `createRenderPipeline(engine)`，从构造函数迁出：`WebGLRenderer`（含 `antialias: resolveAntialias(...)`）、`canvas` + `mv-canvas` class、阴影配置（`shadowMap.enabled = true` 常开 + `autoUpdate = false`，以及"程序 cache key"与"只有相机在动"的理由注释）、统计口径（`info.autoReset = false` + "三角面=1 因为读到最后一个全屏 pass"这个坑的完整说明）、`Scene`/`PerspectiveCamera`/`OrbitControls`（含 change→noteActivity、start→cancelCameraTween 两个监听）、CSS2D 覆盖层、`PostFx`（含 `samples: resolvePostFxSamples(...)`）。
+**设计要点**：纯装配——不读全局状态、只 append 自己创建的两个元素、所有决策来自 `engine.display` 与 `engine.lowPerformance`，因此行为逐字一致。**不返回新对象**，直接写 `engine.xxx`，调用方（构造函数）保持原阅读顺序。
+
+【② 抽出事件绑定/解绑 → 新建 `src/core/three/engineEvents.js`（51 行）】
+导出 `bindActivityEvents(engine)` / `unbindActivityEvents(engine)`，**成对放在同一文件相邻排布**。
+理由写进注释：绑定点在构造函数末尾、解绑点在 `dispose()` 末尾，隔着上千行，是"加了忘拆"的高危形态；回调引用统一存 `engine` 上（`contextLostHandler` / `activityHandler` / `activityEvents`），解绑时不重建闭包——因为 `removeEventListener` 必须事件名+回调引用+options 全同才能真摘掉。
+`dispose()` 里原来的两段 removeEventListener 循环换成一行 `unbindActivityEvents(this)`，并加了 `if` 判空。
+
+【③ 测试守卫必须跟着代码走（重要，本轮真实踩到）】
+`src/core/three/ViewerEngine.wiring.test.js` 是一个源码扫描测试，防"`onXxx` 回调传了却没接上"（历史上 M4 的 `onAnimationTick` 漏接导致"动画在播、时间轴不动"）。
+它原来只扫 `ViewerEngine.js`。拆出 `engineEvents.js` 后 `onContextLost?.()` 搬走，**守卫立刻失败**（`expected ['onContextLost'] to deeply equal []`）。
+修法：扫描范围改为 `['ViewerEngine.js', 'enginePipeline.js', 'engineEvents.js']` 三文件 join，正则从 `this\.(on[A-Z]\w*)\?\.\(` 改为 `(?:this|engine)\.(on[A-Z]\w*)\?\.\(` 兼容子模块的 `engine.` 写法。
+**并做了反向验证**：临时把 `engine.onContextLost?.()` 改成 `void 0`，确认守卫测红；还原后回绿。证明守卫没有被改空转。
+
+【成果】`ViewerEngine.js` **1493 → 1258 行（−235）**。
+**对外 API 零变化**：用 `git show HEAD:src/core/three/ViewerEngine.js` 取出原文件，两侧各提取顶层方法名做 `Compare-Object` —— **都是 63 个，差集为空**。
+
+【验证（全部实测）】`cargo test` **65 passed**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **587/587**、`diagnose-sfc` 15/15、`pnpm tauri build`（NSIS）成功。
+产物未变：安装包 **14.75 MB**、exe **17.40 MB**、`FileVersion`/`ProductVersion` = 1.0.0、`LegalCopyright` 已填。
+实机验证：两批各跑一次 茶壶.glb（17.8 MB），均正常渲染（贴图/网格/阴影/HUD 都在）、0 ERROR/WARN。
+
+【本轮两次自我纠错（都已记入 lessons）】
+1. **拆分漏写 import，只有实机才炸**：在 `ViewerEngine.js` 里调了 `createRenderPipeline(this)` 却忘了 `import`。`pnpm build` 成功、587 个测试全绿，但实机启动后**只出 1 行日志、模型完全不加载**（`startup_model_path` 从未被调用，说明前端引擎构造抛了 ReferenceError）。补上 import 后恢复 7 行正常日志。
+2. **"方法数 65→63"是我的正则统计错，不是回归**：早期用宽泛正则数出 65，拆分后数出 63 就以为 API 变了，差点为不存在的问题改代码。改用 `git show HEAD:` 逐项 `Compare-Object` 才确证两侧都是 63、差集为空。
+
+【未做】构造函数仍有约 190 行，含光照装置初始化与循环调度（`createRenderLoop` / `createResizeScheduler` / `ResizeObserver`）两类职责未抽。`dispose` 的完整路径（suspend/resume、setLowPerformance 切换、上下文丢失恢复）**未在实机验证**——拆分没动这些逻辑，但它们与被迁出的事件解绑相邻。代码签名仍未做。
+- [2026-12-10 10:09] [工作记录] 第六轮：ViewerEngine 第 3 批拆分（1493→1220 行，构造函数 250→141，抽出 engineLoop；新增模块清单防漂移守卫，测试 588） — model-viewer 第六轮：`ViewerEngine` 拆分第 3 批（循环调度与尺寸观察）。**改动未提交 git**，工作区 33 改 6 增。
+
+【① 抽出循环调度 → 新建 `src/core/three/engineLoop.js`（82 行）】
+导出 `createEngineLoop(engine)` / `disposeEngineLoop(engine)`，从构造函数迁出：
+`createIdlePolicy`、`createRenderLoop`（onFrame）、FPS 采样基准（`fpsSampleStart` / `fpsFrameCount`）、`lastResizeKey` 与 `suspended` 两个状态字段、`createResizeScheduler` + `ResizeObserver`（含"隐藏期间尺寸为 0 必须忽略"的注释）、首帧同步 `handleResize()`。
+沿用第 2 批"绑定与解绑放在同一文件相邻位置"的原则。解绑侧注释写明了两个易忽略点：
+① `resizeScheduler.cancel()` 必须在 `renderer.dispose()` **之前** —— 待处理的 resize 帧一旦在之后执行，回调会访问已释放的 renderer；
+② `loop` 的 rAF 句柄**不在这里停**，由 `dispose` 开头的 `stop()` 负责（它还要复位 idlePolicy），避免两处都去 stop 造成语义重叠。
+同步收掉 `ViewerEngine.js` 里已无用的 import：`createIdlePolicy`、`createRenderLoop`、`createResizeScheduler`（保留 `DEFAULT_IDLE_MS`、`hasContinuousWork`，它们仍被使用）。
+
+【② 加固测试守卫（本轮新增的核心价值）→ `ViewerEngine.wiring.test.js`】
+上一轮的教训是"源码扫描守卫必须随拆分扩大范围"。这次先把 `engineLoop.js` 补进 `ENGINE_MODULES`，随后意识到**这个清单本身也会被人忘**，于是新增一条防漂移测试：
+扫描 `src/core/three/` 下所有 `ViewerEngine.js` 或 `engine*.js`（排除 `.test.` 文件），**任何一个不在 `ENGINE_MODULES` 里就失败**。
+```js
+const engineFiles = readdirSync(dir).filter(name =>
+  name.endsWith('.js') && !name.includes('.test.') &&
+  (name === 'ViewerEngine.js' || name.startsWith('engine')))
+expect(engineFiles.filter(name => !ENGINE_MODULES.includes(name))).toEqual([])
+```
+**并做了反向验证**：临时创建 `engineFake.js` → 守卫测红（`expected ['engineFake.js'] to deeply equal []`）→ 删除后回绿。测试 587 → **588**，wiring 文件 4 → 5 个用例。
+
+【成果】`ViewerEngine.js` **1493 → 1220 行**，**构造函数约 250 → 141 行**。
+三个关注点已分离为独立模块：`enginePipeline.js`（96 行，GL 管线装配）/ `engineEvents.js`（51 行，DOM 事件绑定解绑）/ `engineLoop.js`（82 行，循环调度与尺寸观察）。
+**对外 API 零变化**：用 `git show HEAD:src/core/three/ViewerEngine.js` 取出基线，两侧各提取顶层方法名做 `Compare-Object` —— **都是 63 个，差集为空**。
+
+【验证（全部实测）】`cargo test` **65 passed**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15、`pnpm tauri build`（NSIS）成功。
+**实机验证按上一轮确立的口诀执行**：先 `Stop-Process` 清残留实例，再启动加载 茶壶.glb（17.8 MB）→ **正好 7 行日志**、0 ERROR/WARN、渲染正常（网格/阴影/贴图/HUD 齐全）。产物未变：安装包 **14.75 MB**、exe **17.40 MB**、版本 1.0.0、`LegalCopyright` 已填。
+
+【未验证（明确记录）】`dispose()` 的完整路径仍未实机跑过：`suspend`/`resume`、`setLowPerformance` 切换、WebGL 上下文丢失恢复。第 3 批正好迁出了尺寸观察与待处理帧的解绑，与 `dispose` 相邻，风险比前两批略高；目前无自动化手段覆盖（需要真实 WebGL 上下文丢失事件）。
+
+【拆分到此告一段落】构造函数剩余 141 行主要是光照装置初始化与模型/阴影/可见性等**纯字段赋值**，继续强拆收益递减，故停止。
+- [2026-12-10 10:34] [工作记录] 第七轮：suspend/resume 切页往返验证通过（画布 1280x800 一致）；低性能模式因本机 DPR=1 未能有效验证（探针空转通过） — model-viewer 第七轮：验证 `dispose` 相邻路径（suspend/resume、低性能模式切换）。**本轮无生产代码改动**，只做验证与清理；所有探针文件已删除、`main.js` 已还原。工作区仍是 33 改 6 增（未提交 git）。
+
+【① `suspend` / `resume`（keep-alive 切页）—— 验证通过 ✓】
+这是第 3 批拆分后最想验证的点：第 3 批把 `ResizeObserver` 与 `resizeScheduler` 的解绑迁到了 `engineLoop.js`，而 suspend/resume 正是围绕它们工作的（suspend 时画布移出文档、尺寸报 0 必须忽略；resume 后必须重算出正确尺寸）。
+**做法**：探针在页内 `.click()` 进入设置页（触发 `Viewer.vue` 的 `onDeactivated` → `engine.suspend()`），再 `.click()` 返回查看器（`onActivated` → `resume()`），然后读 `canvas.mv-canvas` 的实际像素尺寸。
+**两次独立运行结果一致**：
+```
+离开前 canvas=1280x800 css=1280x800
+进入设置页=true 路由=#/settings
+返回后 canvas=1280x800 css=1280x800
+```
+→ 往返前后尺寸完全一致，说明迁出的解绑没有破坏 resume 路径。
+**配套**：窗口级截图确认渲染正常（4,032 三角面 / 75 FPS / WebGL2 + 后处理 / 茶壶贴图齐全）。
+
+【② 低性能模式切换 —— **本轮未能有效验证**（如实记录，不算通过）】
+探针报了"全部通过"，但**该结论无效**，两个原因：
+- 本机 `window.devicePixelRatio = 1`，而低性能模式的作用正是"把像素比压到 1"——开启前后都是 1，**无法区分**；
+- 设置页里画布被移出文档，`canvas.clientWidth = 0`，探针量到 `undefined`。
+探针的断言是 `ratio > 1.01` 则判失败，在 DPR=1 时**恒不成立**，属于空转通过。
+**已验证的结论仅限**：`setLowPerformance` 的语义（压像素比到 1、关重通道、关 MSAA）与 `handleResize` 的 `resizeKey` 含像素比（`${width}x${height}@${pixelRatio}`）——**代码层面短路不会误伤**，但**运行期未实证**。
+**后续正确做法**：不要反推 canvas buffer，直接读 `renderer.getPixelRatio()`；且需要 DPR>1 的环境（或临时调高 `pixelRatioLimit`）才有区分度。
+
+【③ `gl.readPixels` 读回全透明是已知误报，不是渲染问题】
+探针用 `readPixels` 读画布中心像素得到 `rgb(0,0,0,0)`。原因是渲染器 `alpha: true` 且**未开 `preserveDrawingBuffer`**——帧缓冲在合成后被清空，读回必然全透明。已用窗口级截图交叉确认渲染正常。
+
+【④ 本轮踩到的两个工具问题（非项目代码问题）】
+- **窗口截图被别的窗口遮挡**：全屏截图时 Excel/浏览器会盖住查看器。改用 `GetWindowRect` + `CopyFromScreen(rect)` 只截取目标窗口区域。
+- **`SetForegroundWindow` 抢焦点会失败**（`foreground ok=False tries=11`）：Windows 前台锁机制下跨进程抢焦点常被拒。**结论：不要依赖"把窗口置前"来做验证**，页内 DOM 探针 + 读日志才是可靠路径（这也再次印证了前几轮的经验）。
+
+【最终质量基线（全部实测）】
+`cargo test` **65 passed**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15、`pnpm build` 与 `pnpm tauri build`（NSIS）均成功。
+实机冒烟：**7 行日志**、0 ERROR/WARN、代码中无探针残留（`Get-ChildItem src -Recurse -Include *.js,*.vue | Select-String '\-probe|\.tmp\.'` 为空）。
+产物未变：安装包 **14.75 MB**、exe **17.40 MB**、`FileVersion`/`ProductVersion` = 1.0.0、`LegalCopyright` = `Copyright © 2026 shinezer0`。
+
+【仍未验证（明确）】① 低性能模式切换的运行期效果；② WebGL 上下文丢失恢复（需主动触发 `WEBGL_lose_context` 扩展，目前零覆盖）。
 
 ## 经验教训 Lessons Learned
 
@@ -1707,6 +1995,409 @@ Select-String -Path dist/assets/*.js -Pattern '1\.0\.0' -AllMatches
 `tauri.conf.json` 的 `version` 只影响**下次打包**。不改版本直接重跑 `pnpm tauri build` 才会产出新包；只改配置而不打包，`target/release/bundle/nsis/` 下仍是旧包。**汇报时必须把这两件事分开说**，否则用户会以为拿到了新版本。
 
 【适用范围】Tauri / Electron 等"配置 + 前端 + 原生工程三处都有版本号"的桌面应用；`[3][4]` 也适用于任何用 Vite define 注入构建期常量的场景。
+- [2026-12-09 16:51] [经验教训] 发版打包核对清单：文件名对≠版本对（要读内嵌 FileVersion）、验注入进产物、体积不变是旁证、旧包要指明 — 打包类任务收尾时的核对清单（Tauri NSIS，本项目 1.0.0 实测有效）：
+
+【1｜"文件名对"不等于"版本对"，必须读内嵌版本】
+```powershell
+# 安装包与 exe 都要查
+(Get-Item $installer).VersionInfo | Select-Object FileVersion, ProductVersion, ProductName
+(Get-Item 'src-tauri\target\release\model-viewer.exe').VersionInfo
+```
+文件名 `ModelViewer_1.0.0_x64-setup.exe` 只能证明 `tauri.conf.json` 的 version 被读到；**内嵌版本还依赖 `Cargo.toml`**。本项目两处都改了，所以 `FileVersion`/`ProductVersion` 实测都是 1.0.0。**若只改 tauri.conf.json，会出现"文件名 1.0.0、exe 属性 0.1.0"的错配。**
+
+【2｜前端注入的常量必须验"进了产物"，不能只验源码】
+```powershell
+pnpm build
+Select-String -Path dist/assets/*.js -Pattern '1\.0\.0' -AllMatches
+```
+本轮 `dist/assets/Settings-*.js` 命中 `1.0.0`，才敢说 `__APP_VERSION__` 注入生效。**只改 vite.config.js 的 define 而不验产物，很可能注入没跑到（比如变量名拼错、define 作用域不对）却以为改好了。**
+
+【3｜体积不变是合理旁证，不是异常】
+1.0.0 与 0.1.0 都是 16.27 MB。**版本号是字符串常量，不改变体积**；若体积突然变化，反而说明混进了别的改动（新资源/新依赖）。
+
+【4｜旧包留在同一目录不影响安装，但要向用户点明】
+`bundle/nsis/` 会累积历史产物（本项目现有 0.1.0 和 1.0.0 两个 exe）。**不能假设用户会挑对文件** —— 必须在汇报里明确"装新版用 1.0.0 那个"。
+
+【5｜同 identifier 意味着覆盖安装，不会并存两条卸载记录】
+本项目 `identifier` 固定为 `com.shinezer0.modelviewer`，所以 0.1.0 → 1.0.0 是**原地升级**：注册表 `Uninstall` 下只有一条 「ModelViewer」记录（可用 `Get-ChildItem HKCU:\...\Uninstall` 按 `DisplayName` 过滤确认）。若换过 identifier，则会出现两条——那才是需要提醒"先卸载旧版"的场景。
+
+【6｜"先提交推送、再打包"的顺序有实际好处】
+打包会重新生成 `dist/`（被 gitignore）并可能改动 `Cargo.lock` 时间戳，但**不会**产生需要提交的源码改动。先把工作区提交干净，打包后只需补一个"记录打包结果"的 docs 提交，职责清晰、不会把构建噪声混进功能提交。
+
+【7｜打包必须在后台跑并留出足够时间】
+本项目 release 编译 `36.77s` + 前端 build + makensis，整体数分钟。用 `run_in_background` 起 job、再用 `job_output(wait: true)` 收，避免前台超时。**首次编译（含全部依赖）会显著更久**（本项目历史上首次 2m17s）。
+
+【适用范围】Tauri（NSIS/MSI）桌面应用的发版打包；`[1][2]` 的"验内嵌版本 + 验注入产物"适用于任何需要把版本号或构建期常量带进最终二进制的项目。
+- [2026-12-09 17:29] [经验教训] 只读优化盘点的可复用方法：先跑基线、grep 实证文档承诺、哈希去重+引用计数定性体积、读第三方源码再下日志结论、安全分层下结论、子 agent 设预算+抽检 — 做"项目还有哪些可优化"这类盘点时，本轮验证有效的可复用方法（model-viewer v1.0.0，只读审计）：
+
+【1｜先跑基线再谈优化，且只跑不改】
+`pnpm test` / `cargo test` / `cargo clippy --all-targets -- -D warnings` / `pnpm build` 先跑一遍，拿到"当前是绿的"这一事实，后面所有结论才有参照。构建输出里 `chunks larger than 500 kB` 这类告警本身就是线索，别当噪音丢掉。
+
+【2｜"官方承诺"要拿去 grep 实证，不能当已实现】
+本项目最有效的线索不是 TODO 注释（src 与 src-tauri 里 TODO/FIXME **零匹配**），而是**设计文档里写成承诺的句子**。做法：把设计文档里的动词短语（"启动时回灌""可在设置页查看撤销"）拿去 grep 代码。本轮据此发现 `granted_dirs` 建了表、文档画了流程、README 写了功能，但**全仓库零读写**、表内 rows=0 —— 是"文档写了代码没做"，不是"未完成的功能"。
+判据：`Select-String -Path src,src-tauri -Pattern '<表名>'` 只命中迁移文件本身 + 注释 → 死表。
+
+【3｜体积问题先用"内容去重"和"引用计数"定性，不要只看文件大小】
+- 去重：`Get-FileHash -Algorithm MD5` 比对 `dist/assets/*` 与 `public/` 下的同名资源，本轮证实 1.81 MB 解码器是**完全相同的副本**（`69B56A1D…`）。
+- 引用计数：对每个可疑产物做 `Select-String -Path dist/assets/*.js -Pattern '<文件名>' | Measure-Object`，命中 1 处且该处正是 three 的**默认值**（`new URL(..., import.meta.url)`）→ 运行时已被 setDecoderPath/setTranscoderPath 覆盖，是死重量。
+- 反例提醒：three 的 `DRACOLoader.js` 里 `new URL('../libs/draco/...', import.meta.url)` 是**模块级**常量，Vite 会把它们全部 emit 成 hashed asset，即使你从不用默认路径。这是"看着有引用、实际不请求"的典型陷阱。
+
+【4｜组件库"全量注册"的收益要用标识符清单证明，不要凭感觉】
+`Select-String '<(el-[a-z-]+)'` 统计实际用到的组件；再对 `dist` 里每个大 chunk 逐个 `Contains('ElCascader')`/`Contains('ElUpload')` 之类抽样，命中的就是真进了包。本轮证明入口 chunk 里有 176 个 `El*` 标识符、实际只用 35 个标签。CSS 同理（`.el-upload` 命中 160 次）。
+**结论要标注是估算**：源码字节 × 实测压缩比 ≠ 构建实测，别把估算说成实测。
+
+【5｜"日志太大"这种直觉要先读实现再下结论】
+本轮凭直觉想写"app.log 无限增长"，读了 `tauri-plugin-log` crate 源码才发现默认 `max_file_size = 40_000` + `KeepOne`（`src/lib.rs:51-52,242-244`），实际问题是**留存太少、每次启动近乎清空**。同理 `LogDir` target 看着在配，实测目录文件数为 0（被 `file_name` 重定向），是空转配置。
+做法：结论涉及第三方库行为时，去 `~/.cargo/registry/src/.../` 或 `node_modules/<pkg>` 读源码，别按印象写。
+
+【6｜安全审查要"分层下结论"，别一次性夸大成可利用漏洞】
+本轮对 `csp: null` 做了三层拆解：① glTF 规范无脚本扩展、项目零 `v-html`/`eval` → "打开恶意模型直接执行脚本"**没有找到证据，标未验证**；② 无 CSP 的真实代价是"未来任何 XSS 缺口无兜底"；③ devtools + sql:allow-execute 让"能碰到键鼠的人"可直接 invoke 任意 SQL。**单点都不致命，串起来才是完整链路**——这种写法比"高危漏洞"更可信，也更容易被接受去修。
+
+【7｜授权边界这类核心逻辑，写清楚"能拦什么/拦不住什么"】
+`is_protected_dir` 只有两条判定（盘根 + HOME），于是 `C:\Users`、`Documents`、`Temp`、`AppData` 全部可整树授权 —— 这是最现实的风险（比盘根现实得多）。同时要主动核实哪些**已经**被拦住：`..` 被 `SafePathBuf` 拒 ParentDir、符号链接在 `is_allowed` 里先 canonicalize。列出"已拦"的部分，结论才不会被当成危言耸听。
+
+【8｜派子 agent 做只读审计时，必须给"已知事实+不要重复验证"的清单】
+本轮给两个子 agent 各写了一份"已知项目事实（不必重复验证）"清单（版本号、依赖、dist 体积、测试数、文件行数），它们才把时间花在深挖上而不是重新量一遍。同时明确要求：**只读、不改文件、不 git 提交、输出文件:行号**。
+踩到的坑：子 agent 跑得太久（两个都跑了 20+ 分钟）。**应在派单时就设预算**，超时前主动 `send_message` 叫停并要求"只输出已查实的结论，未完成标未覆盖"——这样拿回来的仍可用，不至于白等。
+
+【9｜子 agent 的结论必须抽检，不能照抄】
+本轮抽查了 7 条，全部成立（MD5 相同、loadError 只有 1 处展示、U+FFFD 乱码在 platform/index.js:188、过期文案 2 处、NotSigned、LogDir 文件数 0、6 次并发 readAllSettings）。但也有需要纠正的：子 agent 报"JavaSCript include 了未用组件 176 个"属实，而"1215 处硬编码中文"是我自己按行数统计的、子 agent 按"用户可见串"重算为 508 条 —— **后者更准**。所以交叉核对时以更严谨的口径为准，并在输出里改掉自己的旧数字。
+
+【适用范围】任何"项目还有哪些优化点/技术债"的盘点；【2】【5】【9】尤其适用于有详尽设计文档的长周期项目。
+- [2026-12-09 17:57] [经验教训] Tauri CSP 与 devtools 踩坑：script-src 'self' 会打断 WASM（要 wasm-unsafe-eval）、blob worker 需 worker-src blob:、devCsp 要放 HMR、关 devtools 得改 feature 而非配置 — 给 Tauri 2 应用加 CSP 与收紧 devtools 时，本轮实测踩到并解决了几个坑，可复用：
+
+【1｜CSP 加 `script-src 'self'` 会打断 WebAssembly，必须加 `'wasm-unsafe-eval'`】
+现象：CSP 从 null 改成 `script-src 'self'` 后，应用不白屏、但模型加载链里报
+`CompileError: WebAssembly.instantiate(): Compiling or instantiating WebAssembly module violates the following Content Security policy directive because 'unsafe-eval' is not an allowed source`
+（来源是 three 的 `meshopt_decoder.module-*.js`）。
+修法：`script-src 'self' 'wasm-unsafe-eval'` —— 它**只放开 WASM 编译，不放 JS eval**，是比 `'unsafe-eval'` 精确得多的选择。
+**适用范围**：任何用 WASM 的前端（three 的 Draco/KTX2/Meshopt、pdf.js、sql.js、ffmpeg.wasm 等）加 CSP 时都会撞上这条。
+
+【2｜CSP 还要放行三类容易被漏掉的源】
+- `worker-src 'self' blob:` —— DRACOLoader / KTX2Loader 的做法是 `new Worker(URL.createObjectURL(new Blob([解码器源码 + worker 源码])))`，**blob worker**；漏了会让压缩模型静默加载失败。
+- `img-src` / `media-src` / `connect-src` 必须含 `asset:` 与 `http://asset.localhost`（Windows 下 Tauri 的 asset 协议实际来源），否则所有本地模型/贴图 403。
+- `connect-src ipc: http://ipc.localhost` —— Tauri 的 IPC。
+- `style-src 'unsafe-inline'` —— Element Plus 的内联样式需要。
+
+【3｜开发模式要单独的 `devCsp`，否则 HMR 连不上】
+`devCsp` 比 `csp` 多放：`script-src 'unsafe-inline' 'unsafe-eval'`、`connect-src ws://localhost:5173 http://localhost:5173`（vite HMR 的 WebSocket）。
+tauri 的取值逻辑（`manager/mod.rs:370-379`）：`is_dev()` 时用 `dev_csp.or(csp)`，即**没配 devCsp 就退回 csp** —— 所以只配 csp 会导致 dev 下 HMR 被拦。
+
+【4｜给 Tauri 关 devtools：改 Cargo feature，别只改配置】
+这是最容易搞错的一点。wry 的 `WebViewAttributes` 默认值：
+```rust
+#[cfg(debug_assertions)] devtools: true,
+#[cfg(not(debug_assertions))] devtools: false,
+```
+但 `tauri-runtime-wry/src/lib.rs` 里应用配置的代码是：
+```rust
+#[cfg(any(debug_assertions, feature = "devtools"))]
+{ webview_builder = webview_builder.with_devtools(webview_attributes.devtools.unwrap_or(true)); }
+```
+即 **release 构建只有在启用 `tauri` 的 `devtools` feature 时，配置里的 `devtools` 才会生效；而且不写 = `unwrap_or(true)` = 开着**。
+结论与做法：
+- 想发布版没有检查器 → **从 Cargo.toml 移除 `devtools` feature**（release 下那段代码根本不编译）；
+- 移除 feature **不影响开发**（debug 构建走 `debug_assertions` 分支，默认就开）；
+- 反过来，**重新加回 feature 时必须同时把 `tauri.conf.json` 的 `windows[].devtools` 改成 `false`**，否则 F12 直接打开控制台，可在里面 `invoke` 任意后端命令（含 SQL 写入）。
+验证方法：`cargo tree -e features | Select-String 'tauri feature "devtools"'` 应为空；release 二进制里搜 `open_devtools` 应消失（`internal_toggle_devtools` 残留属 ACL 权限标识符，不是可调用命令，别误判）。
+
+【5｜"验证 CSP 会不会白屏"要用真机启动 + 读日志，不能只看配置】
+本轮做法：build 出 release exe → `Start-Process exe 模型路径` → 等待 → 截图确认渲染 + 读 `~/.model-viewer/app/app.log` 里的 ERROR/WARN。
+**先装日志通道再加 CSP 是正确顺序**：第一版 CSP 的错误就是被新装的 global errorHandler 捕获后落进日志的，否则只会是一条一闪而过的控制台报错。
+**没有真实样本的路径**（如手头没有 Draco 模型）：写一个临时探针模块（blob worker 里 instantiate 一个最小 wasm），在主入口调用一次、build、启动、读日志、删掉探针。这比"读代码推断"可靠得多。
+
+【6｜收紧授权边界要验证"降级路径"，不能只验"拒绝"】
+把 `Documents` 加入受保护目录后，正确行为不是"打不开"，而是"拒绝整树 → 自动退化为单文件授权 → 仍然能打开"。验证方法是把一个模型**真的复制到 Documents 下**启动，日志里应看到：
+```
+WARN 授权失败 ...: GRANT_REFUSED_PROTECTED_DIR: C:\Users\x\Documents
+INFO allow_asset_paths 开始: 1 个路径, 模式=File
+INFO 授权成功 ...: 目录=None 递归=false
+```
+再截图确认模型渲染出来。只验"拒绝成功"会漏掉前端降级逻辑坏掉的情况。
+
+【适用范围】Tauri 2（Windows/WebView2）加 CSP、关 devtools、收紧 asset 协议授权；【1】【2】【5】适用于任何需要 CSP + WASM + Web Worker 的桌面/Web 应用。
+- [2026-12-10 08:43] [经验教训] 按需引入必须同时删 app.use/全量CSS（否则白做）；tauri-plugin-log 的 timezone_strategy 会改格式、默认 40KB 会清空历史；删死表要先用 sqlite 只读取证；剪 three 模块级 new URL 产物须用真实压缩模型冒烟 — 本轮（model-viewer 第二轮优化）踩到并解决的坑，可复用到任何 Tauri / Vue 项目：
+
+【1｜Element Plus 按需引入：只加插件不改 main.js 是无效的】
+这是最容易白做的一步。`unplugin-vue-components` + `ElementPlusResolver` 只解决"模板里的 `<el-*>` 自动 import"，
+但**只要 `main.js` 还留着 `import ElementPlus from 'element-plus'` + `app.use(ElementPlus)`**，
+全量注册就会把所有组件打进包，按需引入等于没做。
+实测证据：第一次只改 vite 配置时 —— CSS 已从 363 KB 降到 186 KB（说明 resolver 生效了），
+但 JS 产物里 `ElCascader` / `ElUpload` / `ElCalendar` 依然存在；删掉 `app.use(ElementPlus)` 后才真正消失。
+**正确改法三件套**：
+① 加插件 `Components({resolvers:[ElementPlusResolver({importStyle:'css'})], dts:false})`；
+② 删 `import ElementPlus` + `app.use(ElementPlus)` + `import 'element-plus/dist/index.css'`；
+③ **保留** `import 'element-plus/theme-chalk/dark/css-vars.css'`（暗色主题唯一来源）。
+另：函数式组件（`ElMessage`/`ElMessageBox`/`ElLoading`）不经模板、resolver 收集不到，样式必须手引
+`element-plus/es/components/message/style/css`、`.../message-box/style/css`，漏了表现为"能弹出但没样式"，编译和单测都发现不了。
+**验证方法**（本轮实测有效）：产物级核对——把模板里所有 `el-*` 标签抽出来，逐个查 `.el-xxx` 类是否在 CSS 里、
+组件名是否在 JS 里；子组件（item/option）没有独立根类，要查父级类（`el-descriptions__label`、`el-dropdown-menu__item`、`el-select-dropdown__item`）。
+更硬的办法：写一次性探针在真实运行环境里遍历 `document.styleSheets` 的 `cssRules`，确认类名真的被定义（不能只看 DOM 上有 class）。
+
+【2｜tauri-plugin-log 的两个反直觉行为】
+① **默认 40 KB + KeepOne**（`tauri-plugin-log-2.9.1/src/lib.rs:51-52`），所以"日志无限增长"是错觉，
+真实现象是**每次启动几乎清空上一次的日志** —— 排障最需要的历史反倒没了。要显式配
+`.max_file_size(2*1024*1024).rotation_strategy(KeepSome(5))`。
+② **`.timezone_strategy()` 会顺带覆盖日志格式**：源码 `lib.rs:476-485` 里该 setter 内部重建 dispatch 并写死
+`"{}[{}][{}] {}"`（时间→**级别**→模块），而默认格式是时间→**模块**→级别。只是想让时间变本地，结果字段顺序全变了，
+历次日志格式不一致、排障脚本要跟着改。**取舍：保持默认 UTC 换来格式稳定**，比本地时间更划算。
+③ `TargetKind::LogDir` 与 `TargetKind::Folder` 同时配会写两处，而 `LogDir` 在给了 `file_name` 时实测从不产生文件（空转），只留一个。
+
+【3｜日志脱敏：`log_target` 这类小工具的两个边界】
+只取 `path.file_name()` 压成末段名字，两个坑：
+- `Path::new("E:\\").file_name()` 返回 **None**（不是 Some("E:")）。所以"None → 占位符"之后**不能再走"目录就加尾分隔符"的分支**，否则得到 `<根目录>\`。
+- 目录名加尾分隔符（`models\\`）能区分同名目录与文件，值得加。
+另：脱敏只该动**日志**，不该动返回给前端的错误信息 —— 用户看得见自己的路径，那是必要的。
+
+【4｜"删死表"要先用数据实证，再动迁移】
+判断一张表是不是死表：① 全仓库 grep 表名，命中只应剩迁移文件本身 + 注释 + 文档；
+② **真去读 app.db**（sqlite 只读连接 `?mode=ro`，别用可写连接）看 `count(*)`；
+③ 看 `_sqlx_migrations` 已执行到第几个版本。
+本轮：`granted_dirs` 命中 3 处、实测 0 行、`_sqlx_migrations` 已完成 3 个 → 确认死表。
+删表要用 **append-only 新迁移**（`0003_drop_granted_dirs.sql` 只 `DROP TABLE IF EXISTS`），不要改历史迁移文件。
+**验证方式**：改前读一次库 → 启动一次应用 → 改后再读一次，确认表消失、其他表行数不变（本轮 17 条设置 + 40 条最近文件完好）。
+删了表必须同步改文档里所有承诺该表的地方（设计文档的 mermaid 流程图、表结构、架构图、差异表 + README），否则下一个人会照着文档去"实现一个已经删掉的功能"。
+
+【5｜清理 three 在模块级 `new URL(...)` 产生的重复构建产物】
+three 的 `DRACOLoader.js` / `KTX2Loader.js` 顶部就写着
+`const WASM_BIN_URL = new URL('../libs/draco/draco_decoder.wasm', import.meta.url)`，
+Vite 见此必然把这些文件 emit 成 `assets/<name>-<hash>.<ext>`；而运行时若已用
+`setDecoderPath()` / `setTranscoderPath()` 指到 `public/` 那份，这些产物就是**纯重复载荷**（MD5 相同）。
+修法：写一个 `apply:'build'` 的 Vite 插件，在 `generateBundle` 里 `delete bundle[fileName]`（匹配 `^assets/(draco_|basis_)`）。
+同时 `copy-decoders.mjs` 改成**显式文件清单**而不是 `cp -r`，顺手去掉用不到的 `gltf/` 子目录（745 KB）。
+**风险与验证**：这条依赖"运行时只用自定义路径"，若 three 将来改成运行时才取默认 URL，会静默打断加载。
+所以必须用**真实压缩模型**冒烟 —— 本轮用 `pnpm dlx` 建临时项目 + `@gltf-transform/*` + `draco3d` 生成真实 Draco glb，
+加载后看 HUD 的三角面数是否非 0（解码失败会是 0）。只跑构建期断言不够。
+
+【6｜用屏幕自动化点击 UI 做验证并不可靠】
+本轮尝试用 `SetCursorPos` + `mouse_event` 点侧栏/设置页做界面验证，多次失败（窗口焦点/坐标问题，看截图 WebView2 窗口内容还在更新）。
+**结论**：优先选静态核对（产物里查类名/组件名）+ 页内探针（遍历 styleSheets）这类确定性手段；
+真要看观感就交给人手动点。不要把"点击没成功"当成"界面没问题"。
+
+【适用范围】Tauri 2 + Vue 3 + Element Plus 项目的体积与日志治理；【1】也适用于按需引入 antd-vue / naive-ui 等同类组件库。
+- [2026-12-10 08:59] [经验教训] 测试写死 Windows 路径会"零断言静默通过"；测试临时文件必须用 Drop 守卫；release profile 的 exe 降幅 ≠ 安装包降幅；Cargo.toml 元数据不进 Windows 版本资源 — 本轮（model-viewer 第三轮发布质量 + 测试补强）的可复用经验：
+
+【1｜"测试套件只在 Windows 上真跑过"是一种隐性缺陷】
+Rust 测试里写死 `E:\models\sub\a.glb` 这类 Windows 路径，在 Unix 上会以两种方式骗过你：
+- **断言全错**：`Path::starts_with` / `Path::parent()` 是**按路径分量**工作的，Unix 下反斜杠只是普通字符，整串是单个分量，"子目录是否被覆盖"这类判断会全错。
+- **更糟：零断言通过**。如果测试整体包在 `#[cfg(windows)] { ... }` 里而**没有 `#[cfg(not(windows))]` 分支**，在非 Windows 上是"函数体为空、直接返回"——测试框架显示 ok，实际什么都没验。
+**做法**：
+① 写一个分平台的路径构造器，别写字面量：
+```rust
+#[cfg(windows)] fn p(parts: &[&str]) -> PathBuf { let mut b = PathBuf::from(r"E:\"); for x in parts { b.push(x) } b }
+#[cfg(not(windows))] fn p(parts: &[&str]) -> PathBuf { let mut b = PathBuf::from("/"); /* 同上 */ b }
+```
+② **凡是出现 `#[cfg(windows)]` 的测试，必须检查有没有对应的 `not(windows)` 分支**，没有就是"平台上静默空转"。
+③ 判断标准：只要被测函数用到 `Path::parent` / `starts_with` / `ancestors` / 扩展名解析，就依赖分隔符语义，不能只写一种平台的字面量。
+
+【2｜测试里的临时文件要用 RAII 守卫清理，不要手动 remove】
+`assert` 失败会 panic 并**跳过后续的 `std::fs::remove_file`**，于是临时文件残留在 `%TEMP%`。
+表现为"平时干净，一有失败就漏"。本轮就是先这么写，然后发现 `%TEMP%` 里躺着 `mv-asset-*`。
+做法：定义 `struct TempFile(PathBuf)` / `struct TempDir(PathBuf)`，`new()` 创建、`impl Drop` 里 `let _ = remove_*`，用例里只持有句柄。panic 展开也会走 Drop（除非 `panic = "abort"` —— 注意测试 profile 默认仍是 unwind，不受 release 的 `panic = "abort"` 影响）。
+**验证方式**：跑一遍失败用例，再看 `%TEMP%` 有没有残留。
+
+【3｜Tauri `[profile.release]` 的体积收益要分"二进制"和"安装包"两笔账】
+- 二进制侧很显著：`lto=true` + `codegen-units=1` + `strip=true` + `panic="abort"` + `opt-level="s"`，本轮 exe **25.65 → 17.40 MB（−32.2%）**。
+- **但安装包的降幅会小得多**：本轮安装包只从 16.27 → 14.75 MB（−9.3%），因为里面 **约 22 MB 是内置 HDR 全景图**，跟 Rust 二进制无关。
+**结论**：报收益时必须分开说，否则"exe 减了 32%"会让人误以为安装包也减了三分之一。
+另外 `strip = true` 的代价是崩溃时没有有意义的 backtrace，属于**有意取舍**，要写进注释而不是当成纯收益。
+
+【4｜Tauri bundle 元数据与 Windows 版本资源的映射】
+实测对应关系（`Get-Item exe).VersionInfo`）：
+- `CompanyName` ← `bundle.publisher`（没设时退回 `identifier` 第二段）
+- `LegalCopyright` ← `bundle.copyright`（**不设就是空**，本轮补上了）
+- `FileDescription` ← `productName`
+- `FileVersion` / `ProductVersion` ← `version`
+**坑**：`Cargo.toml` 的 `description` / `authors` **不进** Windows 版本资源，只影响 `cargo metadata` 与发布合规；别以为改了它 exe 属性就会变。
+**另一个坑**：NSIS 安装包的 `CompanyName` 本来就是空的（NSIS 不写该字段），看到它为空**不要当成回归**——要对照 exe 判断。
+
+【5｜给"从来没有测试"的 IPC 边界补测试，先挑"能纯函数就地测"的分支】
+`commands/asset.rs` 的 `#[tauri::command]` 函数需要 `AppHandle` 没法直接测，但同文件里的
+`probe_blocking` / `prepare_grant` 是**纯 `fn`**（只吃 `&Path`），可以完全覆盖。
+本轮 10 个用例全打在这两个函数上，覆盖了 `FILE_NOT_FOUND` / `NOT_A_FILE` / `UNSUPPORTED_FORMAT` 早退、
+`mismatched` 组装（前端唯一依赖的格式告警信号）、环境贴图强制退化、以及"普通目录仍可整树授权"这条**防主链路被打断的回归**。
+**取舍**：`apply_grant`（要 `AppHandle`）不硬测，改为在模块注释里写明"其幂等短路由 `app_state::covers` 的测试间接覆盖"。这比为了可测性去改生产代码签名更划算。
+**技巧**：断言文件名时不要写死字面量，临时文件名带 pid/时间戳前缀，应该拿 `path.file_name()` 反推期望值。
+
+【6｜clippy 对测试函数名的要求】
+`fn probe_对不存在的文件返回_FILE_NOT_FOUND()` 会触发 `clippy::upper_case_acronyms`（`-D warnings` 直接失败）。
+中文测试名里夹全大写缩写要改成小写（`_file_not_found`）。中文名本身是可以的，clippy 只挑 ASCII 大写。
+
+【适用范围】Tauri / Rust 项目的发布优化与测试补强；【1】【2】适用于任何需要跨平台跑的 Rust 测试套件。
+- [2026-12-10 09:26] [经验教训] 验证脚本自身会撒谎：判可见性不能用 offsetParent（fixed 后代恒 null）、别抓非活动 tab-pane 的按钮；CSS 隐藏挡不住键盘需 inert；纯图标按钮的 aria-label 读不到 tooltip 必须手补 — 本轮（第四轮）最值得沉淀的方法论与具体坑，可复用到任何"需要验证 UI 是否真的正常"的任务：
+
+【1｜鼠标坐标驱动 UI 不可靠，页内 DOM 自动化才确定性】
+在 WebView2 桌面应用里用 `SetCursorPos` + `mouse_event` 点按钮做验证，实测**反复失败**（窗口焦点、DPI 缩放都不可控），表现是"点了没反应"或点到别的窗口，容易被误判成"界面坏了"。
+**可靠做法**（本轮验证成功）：
+① 写一个临时探针模块 `src/utils/xxx.tmp.js`，导出 async 函数；
+② 在 `main.js` 的 `app.mount('#app')` 之后加
+```js
+setTimeout(() => { void import('./utils/xxx.tmp.js').then(m => m.probe()) }, 2500)
+```
+③ 探针内用 `document.querySelector(...).click()` 驱动、用 `document.styleSheets` 的 `cssRules` 核对样式是否真的被定义；
+④ 结果通过 `logFrontend(...)` 写进应用日志，外部读日志即可，**不需要截图**；
+⑤ 验证完删探针文件 + 删 main.js 里那三行，再跑一遍确认无残留日志。
+
+【2｜判断元素"可见/可聚焦"的三个错误答案（我各踩一次）】
+- ❌ `el.offsetParent !== null`：**`position: fixed` 的所有后代 offsetParent 恒为 `null`**。用它判可见性会把整整一栏误判成不可见。（侧栏就是 fixed 的）
+- ❌ 直接取 `container.querySelector('button')`：在 `el-tabs` 里会抓到**非活动 tab-pane** 的按钮，那些是 `display:none`，自然 0x0、自然无法 focus，于是误报"展开后不可聚焦"。
+- ❌ 只看容器 rect 就断言"能交互"：容器 340x728 可见，但里面默认激活的页签可能一个按钮都没有，"0 个可见按钮"是正确状态而非缺陷。
+- ✅ 正确判据：`el.getClientRects().length > 0 && rect.width > 0 && rect.height > 0`；并且**优先选始终可见的锚点**（如 `.el-tabs__item` 标签头）做聚焦测试。
+- ✅ 调试时**直接把测量值打出来**（rect / display / visibility / opacity / transform / `:focus` 匹配），比看布尔断言定位快一个数量级。
+
+【3｜"验证脚本报错"时先怀疑验证脚本，不是被验证的代码】
+本轮 a11y 探针连改 3 版才得出正确结论，前两版都报"失败"，而**被验证的代码本来就是对的**。
+代价是 4 次 1 分钟以上的 release 重建。教训：探针报红时先给出"探针自身可能错"的假设并列验证，不要直接去改生产代码。
+
+【4｜默认收起但只用 CSS 隐藏的面板，一定要加 `inert`】
+`translateX + opacity: 0 + pointer-events: none` 三者都**挡不住键盘**。
+实测：侧栏收起后 rect 仍是 340x728、内部 51 个可聚焦控件仍在 Tab 序列里，首屏按 Tab 焦点会"凭空消失"。
+修法：`:inert="collapsed || undefined"`（布尔属性，**用 `|| undefined` 而不是 `|| false`**，否则会渲染成字符串 `inert="undefined"`，属性存在即为真）+ `:aria-hidden`；折叠按钮补 `aria-expanded` / `aria-controls`。
+**注意**：`inert` 是布尔属性，"存在即真"，所以绑定写法必须保证收起时属性存在、展开时**属性整个移除**——这正好是实测要核对的点（`hasAttribute('inert')` 收起 true / 展开 false）。
+
+【5｜纯图标按钮必须补 `aria-label`，且应复用已有 tooltip 文案】
+`<el-tooltip>` 的文案在 DOM 里**拿不到**（Element Plus 的 tooltip 内容由 popper 动态渲染），所以不能指望读 tooltip 自动生成无障碍名。
+做法：给 `<el-button>` 加 `aria-label`，文案与 tooltip 保持一致（避免屏幕阅读器与悬浮提示说两套话）。
+检测脚本：遍历 `.el-button`，筛出 `querySelector('.el-icon') 存在 && textContent.trim() === '' && !aria-label` 的，就是漏的。
+
+【6｜"store 存了错误但没人显示"是隐藏的可用性缺陷】
+`loadError` 这类字段光被 store 暴露没用，**要有人在 UI 里读它**。本轮发现 7 个 store 里只有 1 个被展示，其余 5 个失败完全静默——用户表现为"改了设置、重启后没生效"，分不清"没保存"还是"保存失败"。
+检查方法：`grep -rn 'loadError' src/` 后对比"暴露处"与"消费处"，差集就是要补的座位。
+
+【7｜快捷键要拦 `event.repeat` 与 `event.isComposing`】
+- `repeat`：长按 `S`（截图键）会**连开多个另存为对话框**。
+- `isComposing`：中文输入法组字时按 `f`/`r`/`1~7` 会被误当快捷键。
+两者都是纯守卫，加了不改行为，但要写测试（`repeat: true` / `isComposing: true` 应返回 null，缺省/false 应正常触发）。
+
+【8｜UTF-8 替换字符（U+FFFD，显示为 `�`）要靠主动扫】
+`这件��` 这类乱码**编译不报、单测测不到、clippy/lint 不管**，只在人眼里出现。
+扫法：`Select-String -Path ... -Pattern '\uFFFD'`，或搜 `\xEF\xBF\xBD`。本轮在注释里发现一处（不影响运行，但属于该修的瑕疵）。
+
+【适用范围】Tauri / WebView2 / Electron 桌面应用的 UI 自动化验证与 a11y 检查；【4】【5】【7】适用于任何 Vue/React 桌面或 Web 界面。
+- [2026-12-10 09:44] [经验教训] 拆分漏 import 只炸运行时（日志行数骤降是最快信号）；对比 API 要用 git show HEAD 而不是自报数字；源码扫描守卫必须随拆分扩大范围并做反向验证 — 本轮（第五轮，ViewerEngine 拆分）的教训，可复用到任何"渐进式拆分大文件"的任务：
+
+【1｜拆分时漏 import 只会炸在运行时，构建与单测全绿】
+我在 `ViewerEngine.js` 里写了 `createRenderPipeline(this)` 却忘了 `import { createRenderPipeline } from './enginePipeline.js'`。
+- `pnpm build`（rolldown）**成功**——rolldown/vite 对 ESM 的未定义标识符不一定报错，尤其是被调用而非静态 import 的名字；
+- `pnpm test` **587 全绿**——单测不实例化 `ViewerEngine`（需要 WebGL）；
+- `cargo clippy` 干净——Rust 侧无关。
+**唯一暴露点**：实机启动后**只出 1 行日志**（`model-viewer app initialised`），没有 `startup_model_path`、没有 `probe_model_file`、没有授权记录 —— 说明前端引擎构造抛了 `ReferenceError`，整条打开链路死掉。
+**教训**：拆分类模块后，光跑 build + test 不算验证，**必须实机启动一次并确认日志行数与之前一致**（本项目正常是 7 行）。日志行数骤降是最快的失败信号，比截图更早更准。
+**排查捷径**：`Select-String -Pattern 'createRenderPipeline'` 对照"调用处有、import 处无"。
+
+【2｜统计口径要固定，否则会把统计误差当成回归】
+我数顶层方法数，早期用一条宽泛正则得到 65，拆分后用另一条得到 63，立刻怀疑"拆分弄丢了两个对外方法"。
+**实际两侧都是 63**，65 是我把两段不同缩进/不同正则的匹配串了。
+**正确做法**（本轮采用）：不要拿"改动前后的手写数字"比，直接拿**基线文件**比：
+```
+git show HEAD:src/core/three/ViewerEngine.js > $env:TEMP\ve-head.js
+# 两侧各提取方法名列表，再 Compare-Object
+```
+差集为空才算 API 未变。这是"证明没改对外契约"的可靠手段，比自报数字可信得多。
+**更一般的教训**：当"看起来变了"时，先怀疑**度量方式**，再怀疑代码。为不存在的问题改代码，是最贵的浪费。
+
+【3｜拆分后，源码扫描型测试必须同步扩大扫描范围】
+本项目有个 `ViewerEngine.wiring.test.js`，靠正则扫源码防"`onXxx` 回调传了却没接上"（历史事故：`onAnimationTick` 漏接 → 动画在播、时间轴不动）。
+它原来只读 `ViewerEngine.js`。我把 `onContextLost?.()` 搬进 `engineEvents.js` 后，**守卫立刻失败**——这是它的价值体现，但也说明：
+**任何"读某个文件源码做断言"的测试，都硬编码了文件的物理边界。拆分文件时它必然要改，且必须同步扩大范围，否则守卫会：**
+- 或直接报错（本轮情况，可见）；
+- 或**静默漏报**（更危险：如果它用 `try/read` 容错，或断言的只是"存在即可"）。
+做法：把扫描源写成数组 `ENGINE_MODULES = ['ViewerEngine.js', 'enginePipeline.js', 'engineEvents.js']` 并 join；正则放宽以兼容子模块的写法（`this.` → `(?:this|engine)\.`）。
+**并必须做反向验证**：临时删掉/注释掉被守卫监视的那个点，确认它真的测红，再还原。否则你无法排除"守卫被改成空转"——这正是本项目历史上踩过的"守卫空转"类问题。
+
+【4｜绑定与解绑必须放在同一文件相邻位置】
+`addEventListener` 在构造函数末尾、`removeEventListener` 在 `dispose()` 末尾，中间隔上千行。这类代码**只加绑定、忘了解绑**时，症状是 dispose 后回调仍在跑（访问已释放的 renderer），表现为"退出查看器后偶发报错"或内存不释放，极难定位（因为偶发）。
+**做法**：抽成 `bindXxx(engine)` / `unbindXxx(engine)` 放在同一文件相邻段，注释写明"每个 unbind 必须与对应 bind 的事件名、回调引用、options 完全相同才能真摘掉"。
+**关键约束**：回调引用要统一存在实例上（`engine.xxxHandler`），**解绑时不能重建闭包**——否则 `removeEventListener` 拿到的是新函数，静默失败。
+**注意**：`bindActivityEvents` 里的箭头函数写成 `() => engine.noteActivity()`（而非 `() => this.noteActivity()`），子模块里没有 `this` 指向实例。
+
+【5｜渐进拆分的可复用模式（纯装配函数 + 写回 engine）】
+抽取构造函数里的片段时，最安全的形式是：
+```js
+export function createXxx(engine) { /* 只写 engine.a = ... */ }
+// 调用处：createXxx(this)
+```
+优点：① 不返回新对象，调用方阅读顺序不变；② diff 最小（原有注释整段搬迁，不重写）；③ 所有输入来自 `engine.xxx`，天然不需要传一堆参数。
+**前提**：被抽出的代码只能读 `engine.xxx` 与 `engine.display` 这类已初始化字段——所以**抽取顺序要按构造函数的初始化顺序**来，否则会读到 undefined。本轮先抽 GL 管线（它只依赖 container/lowPerformance/display），后抽事件绑定（依赖 canvas/noteActivity），正是这个顺序。
+
+【适用范围】任何语言里"把超长构造函数/上帝类渐进拆开"的任务；【1】适用于所有 ESM/动态语言项目；【3】适用于所有源码扫描型守卫测试。
+- [2026-12-10 10:09] [经验教训] 给守卫加"清单 vs 目录"防漂移断言比补一项更有价值；解绑要写清"为什么在这停/为什么不在这停"；收 import 要看行号不能只看计数 — 本轮（第六轮，ViewerEngine 第 3 批拆分）的可复用经验：
+
+【1｜"清单本身会忘"——给守卫加防漂移断言，比给清单加一项更有价值】
+上一轮我给源码扫描守卫（`ViewerEngine.wiring.test.js`）补了 `engineLoop.js`，但立刻意识到：**问题不是"这次漏了一项"，而是"这个列表以后还会漏"**。修一项只解决一次，加断言解决一类。
+
+做法：让守卫**自己发现**应该扫哪些文件，而不是等人维护：
+```js
+const engineFiles = readdirSync(dir).filter(name =>
+  name.endsWith('.js') && !name.includes('.test.') &&
+  (name === 'ViewerEngine.js' || name.startsWith('engine')))
+expect(engineFiles.filter(name => !ENGINE_MODULES.includes(name))).toEqual([])
+```
+这样新拆出一个 `engineXxx.js` 而忘了登记时，测试立刻红，报错信息就是那个文件名。
+**可推广的形态**：凡是"手写清单 + 手写消费方"的配置（扫描范围、白名单、路由表、i18n 键、权限表），都可以加一条"目录/事实源 vs 清单"的一致性断言。**前提**是文件命名有约定（本项目靠 `engine` 前缀），否则无法自动发现——所以这条断言同时反推了命名规范的价值。
+
+【2｜解绑逻辑的三个易错点（本轮 engineLoop 抽离时逐个确认）】
+- **解绑时机**：`resizeScheduler.cancel()` 必须在 `renderer.dispose()` **之前**。待处理的 rAF 帧回调里会访问 renderer，晚一步就是"访问已释放对象"的偶发报错。
+- **解绑归属**：`loop` 的 rAF 句柄**不该**在 `disposeEngineLoop` 里停，因为 `dispose()` 开头的 `stop()` 会做（且它还要复位 idlePolicy）。两处都停会造成语义重叠，未来改一处就漏另一处。
+- **判空**：`engine.resizeObserver?.disconnect()` 用可选链，因为 dispose 可能在构造中途失败时被调用（此时这些字段还不存在）。
+**结论**：抽离解绑逻辑时，注释里必须写清"为什么在这里停、为什么不在这里停"，否则下一个人会以为漏了。
+
+【3｜收 import 要用"出现位置"验证，不能只看计数】
+删掉 `createRenderLoop` / `createResizeScheduler` / `createIdlePolicy` 的 import 前，我用 `Select-String -Pattern "\b$name\b"` 数命中次数，但**计数会把 import 行自己算进去**（例如 `createIdlePolicy : 42` 其实只剩 import 那一行）。
+可靠做法：把命中**行号**打出来，判断是否只剩 import 所在行：
+```
+foreach($n in @(...)){ $m = Select-String ...; "$n : $(($m | %{ $_.LineNumber }) -join ',')" }
+```
+本轮的对照：`createIdlePolicy : 42`（只有 import 行 → 可删）、`hasContinuousWork : 42,269`（42 是 import、269 是真实使用 → 保留）。只看计数会误删。
+
+【4｜拆分收尾的判断标准：不是"行数够小"，而是"剩下的都是同一类职责"】
+`ViewerEngine.js` 剩 1220 行、构造函数 141 行。继续拆技术上可行，但剩余内容主要是**纯字段赋值**（光照装置、模型状态、阴影/可见性初始值），拆出去只会得到一堆 `setXxxDefaults(engine)` 的机械函数，反而增加跳转成本。
+**停止标准**：当剩余部分的职责**同质**（都是"装配初值"）时停手，而不是追求某个行数指标。本项目从 1493 拆到 1220、构造函数 250→141，三个真正的关注点（GL 管线 / DOM 事件 / 循环调度）已分离，这就是收益边界。
+
+【5｜实机验证口诀已固化为流程（本轮第二次生效）】
+上一轮总结的"正常加载 = 7 行日志、只有 1 行说明前端构造抛错、跑之前先清残留进程"，本轮**直接照做**，一次就验证通过，没有再踩漏 import 的坑。
+说明这套口诀值得继续沿用：**拆分类改动光跑 build + test 不算验证**（上一轮漏 import 时 build 成功、587 测试全绿），必须实机启动并核对日志行数与之前一致。
+
+【适用范围】Tauri / 前端项目的大文件渐进拆分与源码扫描型测试守卫；【1】适用于任何"手写清单"型配置；【2】适用于所有需要 dispose/cleanup 的资源管理代码。
+- [2026-12-10 10:34] [经验教训] 断言方向反了会让探针恒真通过（DPR=1 时"压像素比到1"不可测）；别用 readPixels 判断画面内容（alpha无preserveDrawingBuffer必全透明）；截图要截窗口不要全屏、别指望抢焦点 — 本轮（第七轮，验证 dispose 相邻路径）的教训：**探针空转通过**的两种新形态，以及桌面应用验证的可靠/不可靠手段。
+
+【1｜"断言方向反了"会导致探针恒真通过 —— 比直接报错更危险】
+本轮低性能模式探针断言：
+```js
+if (on && on.ratio > 1.01) bad.push(`开启低性能后像素比仍为 ${on.ratio}`)
+```
+本机 `window.devicePixelRatio = 1`，而低性能模式的作用就是**把像素比压到 1** —— 所以 `ratio` 恒为 1，`> 1.01` 恒为 false，**测试永远绿**。
+**识别方法**：给出结论前问一句"这个断言在什么输入下会是假的？"如果答案是"没有"，那它不是断言。
+**更根本的做法**：断言要写成**两个方向都能失败**的形式，并先建立"能被观测到的差异"：
+```js
+// 先证明测量本身有区分度
+if (before.ratio === after.ratio) bad.push('前后无差异，测量无区分度（本机 DPR=1 无法验证）')
+```
+即**当"预期变化"没有发生时，要区分"功能没生效"和"测量看不见"**，二者不能混为一谈。本轮就是这个问题：`ratio` 前后都是 1，既可能是功能失效，也可能是测量盲区，探针却直接判了通过。
+
+【2｜不要用"反推"代替"读真相源"】
+我通过 `canvas.width / canvas.clientWidth` 反推像素比，遇到两个坑：
+- 设置页里画布被移出文档 → `clientWidth = 0` → 得到 `undefined`；
+- DPR=1 时前后无差异。
+**正确做法**：直接读真相源 —— `engine.renderer.getPixelRatio()`（或通过 `window.__DEBUG__` 之类挂一个探针入口）。反推值受布局、DPR、CSS 多重影响，容易得到"看起来合理但无区分度"的数字。
+
+【3｜`gl.readPixels` 读回全透明 ≠ 渲染有问题】
+渲染器 `alpha: true` 且**未开 `preserveDrawingBuffer`** 时，帧缓冲在合成到屏幕后会被清空，`readPixels` 必然返回 `rgba(0,0,0,0)`。
+**结论**：**不要用 `readPixels` 判断"画面是否有内容"**，除非创建上下文时显式 `preserveDrawingBuffer: true`（会带来性能代价，不该为验证去改生产代码）。
+**替代**：窗口级截图 + 人眼/视觉确认；或读引擎自己的统计（`renderedFrames` / `info.render.calls`）。
+
+【4｜桌面应用截图：别用全屏截，也别指望抢焦点】
+- **全屏截图会被其他窗口遮挡**（本轮 Excel/浏览器盖住查看器，导致我以为画面坏了）。改用 `GetWindowRect(hwnd)` + `Graphics.CopyFromScreen(rect.Left, rect.Top, ...)` **只截目标窗口区域**。
+- **`SetForegroundWindow` 常被拒绝**：本轮循环 12 次 `ShowWindow + BringWindowToTop + SetForegroundWindow`，`GetForegroundWindow()` 始终不是目标窗口（`ok=False tries=11`）。Windows 有前台锁，跨进程抢焦点本来就被限制。
+- **结论：验证不要依赖"把窗口置前"**。可靠路径是 **页内 DOM 探针 + 读应用日志**（前几轮已验证），截图只作为补充的视觉确认。
+- PowerShell P/Invoke 小坑：`Add-Type -MemberDefinition` 里带 `out RECT` 结构体参数要用 `-TypeDefinition` 完整 C# 声明；且 **PowerShell 变量名不区分大小写**，`$h`（height）会覆盖 `$h`（handle），本轮因此报了两次 `ParserError`。
+
+【5｜验证"切页/暂停恢复"类功能的正确姿势】
+本轮 suspend/resume 的做法值得复用：**用真实 UI 交互触发生命周期**（`.click()` 进设置页 → keep-alive deactivate → `suspend()`），而不是直接调 `engine.suspend()`。
+理由：直接调函数只验证了函数本身；走真实交互才能验证**接线**（`onDeactivated` 是否真的挂上、`engineRef` 是否真的可用）。
+断言选"往返前后状态一致"（1280x800 → 1280x800），这比"返回后画面能看"严格得多，且完全确定。
+
+【适用范围】任何需要"验证 UI 行为"的桌面/Web 应用；【1】【2】适用于所有写断言与埋点的人；【3】【4】适用于 WebGL/Electron/WebView2 桌面应用的截图与像素级验证。
 
 ## 行动指南 Action Guide
 
@@ -1824,35 +2515,313 @@ Select-String -Path dist/assets/*.js -Pattern '1\.0\.0' -AllMatches
 【复用要点】① 见到 `grantWrite(<workspace>)` / `SetNamedSecurityInfoW failed` 先想到**目录权限**，别去折腾 registry 或代理；② 脚本必须不受限运行，且**一次调用**即完成诊断+修复，不要拆成两次；③ 本项目的 `-Out` 不要放在技能资源目录（技能卸载即删）。
 
 【同类经验（本会话已确认）】vitest / vite / cargo 拉新依赖 / `pnpm tauri build` / `git push` 在受限沙箱下都需 `sandbox_permissions: danger-full-access`：vitest 与 vite 是子进程命名管道限制（`spawn EPERM`），git push 是 ssh 经 `sh.exe` 包装（`couldn't create signal pipe`）。纯本地 git 命令与 `node scripts/diagnose-sfc.cjs` 不需要放宽。
-- [2026-12-09 15:26] [行动指南] model-viewer v1.0.0（远端 3374224）：版本已升级，唯一明确未做的是重新打包出 1.0.0 安装包 — model-viewer**代码侧全部完成，版本已升到 1.0.0**（2026-12-09，远端 **3374224**）。
+- [2026-12-09 15:26] [行动指南] model-viewer v1.0.0 已打包交付（远端 03b9532）：唯一未决是 threejs-reference 是否入库 — model-viewer **v1.0.0 已完成并打包交付**（2026-12-09，远端 **03b9532**）。
 
-【当前版本与打包状态（重要）】
-- 版本号 **1.0.0**，三处同步：`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml`（+ `Cargo.lock` 自动跟随）。
-- 界面「关于 → 应用版本」已改为 **vite 构建期注入**（`__APP_VERSION__` 从 `package.json` 读），不再硬编码。
-- **⚠️ 尚未重新打包**：`src-tauri/target/release/bundle/nsis/` 下现存的仍是 `ModelViewer_0.1.0_x64-setup.exe`（16.26 MB）。**要拿 1.0.0 的包必须重跑 `pnpm tauri build`**，预期产出 `ModelViewer_1.0.0_x64-setup.exe`。已装的是 0.1.0，与 1.0.0 属不同版本。
+【当前状态：可交付】
+- 版本号 **1.0.0**，三处同步（`package.json` / `tauri.conf.json` / `Cargo.toml`，`Cargo.lock` 自动跟随）
+- 界面「关于 → 应用版本」由 **vite 构建期从 package.json 注入**（`__APP_VERSION__`），不再硬编码
+- **安装包已产出**：`src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe`（**16.27 MB**）
+  - 安装包 `FileVersion`/`ProductVersion` = 1.0.0；`release/model-viewer.exe` = 1.0.0；`dist/assets/Settings-*.js` 含 `1.0.0`
+  - `nsis/` 下同存 0.1.0 与 1.0.0 两个包，旧包不影响安装
+  - 已装的 0.1.0（`D:\Programs\ModelViewer`）**直接覆盖安装即可**，两者 identifier 相同、不会并存两条卸载记录
 
 【已完整收口，不要重做】
-- A1 ✅ 四侧栏面板布局对齐（§46.1）；A2 ✅ 文档漂移 5 处；A3 ✅ §46
-- B1 ✅ 超大文件事前确认（§47）+ 顺带修掉"取消打开大文件把当前模型贴图弄花"
-- B2 ✅ 缺失资源一步重试（§48）：零 Rust 改动、必须重载、结果三态
+- ✅ 四侧栏面板布局对齐（§46.1）；文档漂移 5 处已修（§46）
+- ✅ 超大文件事前确认（§47）+ 顺带修掉"取消打开大文件把当前模型贴图弄花"
+- ✅ 缺失资源一步重试（§48）：零 Rust 改动、必须重载、结果三态
 - ✅ 性能快照三处采集缺陷已修（§49）
-- ✅ 性能基准已回填（§29.4.1）：10 万面 **81 fps** / 40 万面 **74.7 fps**。**判据必须用累计帧差，`FPS` 被 vsync 钳在 75**
-- ✅ 装包验收四项全过（§29.4.6）
+- ✅ 性能基准（§29.4.1）：10 万面 **81 fps** / 40 万面 **74.7 fps**，均超 §9 目标。**判据必须用累计帧差；`FPS` 字段被 vsync 钳在 75**
+- ✅ 装包验收四项全过（§29.4.6）：安装 / 7 种扩展名关联 / 关联启动 / 单实例转交
 - ✅ §29.4.3~29.4.5（GTAO 根因 / 通道判断三步法 / 去歧义采集）
 - ✅ 10 条「仍需人工确认」已分档：✅ 已过 8 / 🟡 部分过 2 / ⏳ 未专项验证 4
-- ✅ **§50 版本更新记录 + README 版本小节**
+- ✅ §50 版本更新与打包结果记录
 
-【❌ 决定不做】① 四格式字节级进度；② `scan_supported_files`（拖入目录）
+【❌ 决定不做（用户明确）】① 四格式字节级进度；② `scan_supported_files`（拖入目录）
 
-【⏳ 仍待补的（都不阻塞交付）】
-1. **重新打包出 1.0.0 安装包**（`pnpm tauri build`）—— 本轮唯一明确没做的事
-2. **GTAO+泛光同开的帧率**：GTAO 现已开启（`postfx.channels` 于 08:28:59 更新为 gtao=开/bloom=开/dof=关），按 §29.4.5 重采即可
-3. 4 条未专项验证：§24 轴向切换、§25 MTL 绝对路径（**从未打开过 .obj**）、§26 截图、§34 光源可视化（开关从未开过）
-4. 2 条部分过：§35 FBX（单位预选已证实）、§28 HDR（当前 source=builtin，退化路径没走到）
+【⏳ 可选补验（都不阻塞交付）】
+1. **GTAO + 泛光同开的帧率**：GTAO 现已在库中为开（`postfx.channels` 08:28:59 更新），按 §29.4.5 重采即可（先动滑杆触发持久化，确认 `生效 pass` 出现 `mv-postfx-gtao`）
+2. 4 条未专项验证：§24 轴向切换、§25 MTL 绝对路径（**从未打开过 .obj**）、§26 截图、§34 光源可视化（开关从未开过）
+3. 2 条部分过：§35 FBX（单位预选已证实）、§28 HDR（当前 source=builtin，退化路径没走到）
 
-【环境与仓库】`threejs-reference/`（24 文件参考包）仍 untracked —— **唯一未决事项**。main 与 origin/main 一致（3374224）。验证基线：vitest **577/577（49 文件）**、cargo **48/48**、cargo check 通过、diagnose-sfc 15/15、build 成功且产物含 `1.0.0`。
+【唯一未决事项】`threejs-reference/`（24 文件参考包）仍 **untracked** —— 是否入库用户尚未决定，**不要擅自处理**。
 
-【发布判定依据】1.0.0 = M0~M6 七项里程碑完成 + 装包验收四项通过 + 性能达标 + 无阻塞缺陷。
+【环境与验证基线】main 与 origin/main 一致（03b9532）。`pnpm test` **577/577（49 文件）**、`cargo test` **48/48**、`diagnose-sfc` 15/15、`pnpm tauri build` 成功。danger-full-access 下 `git push` / `cargo` / `tauri build` 均正常，无需请求升级。
+- [2026-12-09 17:30] [行动指南] 优化推进顺序：安全三件套 → 体积（解码器去重/EP 按需）→ 工程债（granted_dirs 删表、日志、release profile、ViewerEngine 拆分） — 后续若要推进 model-viewer 的优化（本轮只盘点未动手，选项待用户定），按这个顺序最划算：
+
+【第一步｜最小安全修复集，合计不到一小时，互不冲突】
+1. `tauri.conf.json`：`devtools` 改 `false`；`security.csp` 给实际值（**必须**放行 `asset:` 与 `http://asset.localhost`，否则所有模型 403；`style-src` 需 `'unsafe-inline'`）。
+2. `asset_scope.rs`：`is_protected_dir` 从两条判定扩成清单（盘根、`C:\Users`、`$HOME`、`$HOME\AppData*`、`%TEMP%`、`Program Files*`、`Windows`、回收站）+ 显式识别 UNC 根；同步把 `AppState::covers/insert` 的路径比较统一走 `normalize_for_compare`（现在只有 is_protected_dir 用了它，导致 `E:\models` 与 `E:\MODELS` 算两条）。补测试。
+3. 新增 `src/utils/logger.js`：`app.config.errorHandler` + `window.onerror` + `unhandledrejection`，Tauri 下动态 import `@tauri-apps/plugin-log`（通道已通，只差前端调用）。**只替换"失败但静默"的入口**（启动参数、双击转交、截图、recordRecent），不要换掉那 34 处排障用 console.warn。不要调 `attachConsole()`（会把 Rust 日志灌回 console）。
+
+【第二步｜体积，先做零风险的那半】
+4. 构建期过滤 `assets/(draco_|basis_)` 产物（省 1.81 MB）+ `copy-decoders.mjs` 不再复制 `draco/gltf`（省 745 KB）。**必须**配一次运行时冒烟（打开一个 Draco 压缩 GLB），否则 three 升级后可能静默打断加载。
+5. Element Plus 按需引入（估算 JS −120 KB gzip / CSS −26 KB gzip，**这是估算，改完必须重新 build 实测**）。坑：ElMessage/ElMessageBox 共 6 处要手引 `element-plus/es/components/*/style/css`；保留 `dark/css-vars.css`；改完 grep `dist` CSS 里 `--el-bg-color-page` 验证暗色变量仍在。
+
+【第三步｜工程债，需用户点头】
+6. `granted_dirs` 二选一：**推荐删表**（新 `0003_drop_granted_dirs.sql`，append-only，同时改设计文档 §5.2 的流程图与 §565 的 TODO、README「授权仅本次运行有效」）；若要实现则必须每次启动重新征求同意。
+7. 日志 `.max_file_size(2MB).rotation_strategy(KeepSome(5))`、删空转的 `LogDir` target、路径脱敏（只记 file_name+扩展名+大小）、入口类 info 降 debug。
+8. `[profile.release]`：`lto=true` + `codegen-units=1` + `strip=true` + `panic="abort"`（exe 通常缩 20~35%）；Cargo.toml 元数据补齐 + `bundle.copyright`；tauri-plugin-sql 改 `rev = "dac7e6fcd941e564ad46d5a23e3105a9d77f2c34"`（现在是 branch）。注意：**改完必须重新打包并重新核对内嵌 FileVersion**，不能只看文件名。
+9. `ViewerEngine.js`（1327 行/65 方法）按职责分 8 块，每批保持公开方法签名不变；先把构造函数（252 行）里的 `createRenderPipeline` 与 `bindActivityEvents` 抽出去，风险最低。
+10. 补 `commands/asset.rs` 的 5~6 条用例（prepare_grant 目录/不存在分支、受保护目录拒绝、mismatched 组装、无扩展名早退、apply_grant 幂等短路、批量里坏路径不污染好路径）。顺带修 Rust 测试里 `E:\\models\\...` 未加 cfg(windows) 守卫的问题（否则测试套件不可跨平台跑）。
+
+【明确不做（已有结论，别再翻案）】
+- i18n：用户可见中文约 508 条，单语产品，成本远超收益。
+- HDR 减张数/降分辨率：需先定"桌面版是否必须离线可用"（vite.config.js:25-29 的注释是"必须"），属产品决策，不是技术债。
+- 字节级加载进度（§46.6 第 3 项）、拖入目录展开（第 4 项）：用户 2026-12-09 已明确决定不做。
+
+【环境约束】
+- `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall 的子进程 spawn 会被拒）；若将来接 CI 要保留该设置。
+- `threejs-reference/`（24 文件）仍 untracked，是否入库用户未定，**不要擅自处理**。
+- `PROJECT_MEMORY.md` 每记录后需再提交（受控文件）。
+- [2026-12-09 17:58] [行动指南] 后续推进：日志轮转+脱敏 → granted_dirs 删表 → 体积（解码器去重/EP 按需）→ 发布质量 → ViewerEngine 拆分；并须补验 devCsp 下 HMR 与真实 Draco 模型 — model-viewer 剩余优化项的推进顺序（P0 已实施，以下为后续）。本轮改动**尚未提交 git**，是否提交/打包由用户决定。
+
+【本轮已完成（勿重复做）】受保护目录扩清单、CSP + devCsp、移除 devtools feature、全局错误处理 + 前端接 plugin-log。详见 work 记录。
+
+【下一步优先级（按性价比）】
+1. **日志三件套（最高性价比，30 分钟内）**：`lib.rs` 的 `tauri_plugin_log` 只设了 level 与 target，用的是插件默认 `max_file_size = 40_000` + `RotationStrategy::KeepOne`（crate 源码 `tauri-plugin-log-2.9.1/src/lib.rs:51-52`）—— 真实现象不是"日志太大"，而是**每次启动近乎清空**（实测 app.log 26.8 KB / 192 行即接近阈值）。改 `.max_file_size(2 * 1024 * 1024).rotation_strategy(RotationStrategy::KeepSome(5))`；同时删掉 `TargetKind::LogDir`（实测 `%LOCALAPPDATA%\com.shinezer0.modelviewer\logs` 文件数恒为 0，是空转 target，日志已被 `file_name` 重定向到 `~/.model-viewer/app/`）。**刚做完的这轮排查正是靠日志完成的，留存太短会直接损失排障价值。**
+2. **日志路径脱敏**：`commands/asset.rs:195,231,254,263-269,285,321`、`environment.rs:127`、`screenshot.rs:144,156`、`lib.rs:53`、`open_request.rs:48` 明文打印完整用户路径（实测日志里有 `G:\.cache\测试文件\...`）。建议只记 file_name + 扩展名 + 大小；入口类 `info` 降 `debug`。
+3. **`granted_dirs` 死表处置**：全仓库仅 3 处命中（迁移本身、app_state.rs:5 注释、设计文档），实测 rows=0。**推荐删表 + 改文档**（新增 `0003_drop_granted_dirs.sql`，append-only；同步改设计文档 §5.2 的 mermaid 与 §565 的 TODO、README「授权仅本次运行有效」）。理由：现有 UX（最近文件重开时自动重新授权）已覆盖真实需求，持久化只增加风险。
+4. **体积**：① 构建期过滤 `assets/(draco_|basis_)` 产物 + `copy-decoders.mjs` 不再复制 `draco/gltf`（合计约 1.8 MB，需配"打开一个 Draco GLB"的冒烟）；② Element Plus 按需引入（估算 JS −120 KB gzip / CSS −26 KB gzip，**改完必须重新 build 实测**；坑：ElMessage/ElMessageBox 需手引样式、`dark/css-vars.css` 必须保留）。
+5. **发布质量**：`[profile.release]`（`lto=true` + `codegen-units=1` + `strip=true` + `panic="abort"`，exe 通常缩 20~35%）；`tauri-plugin-sql` 从 `branch` 改 `rev = "dac7e6fcd941e564ad46d5a23e3105a9d77f2c34"`；Cargo.toml 元数据（`description="A Tauri App"` / `authors=["you"]` / `license=""`）+ `bundle.copyright`；代码签名（实测 exe 与安装包均 `NotSigned`）。**改完必须重新打包并重新核对内嵌 FileVersion，不能只看文件名。**
+6. **工程债**：`ViewerEngine.js`（1327 行/65 方法，构造函数独占 252 行）按职责分 8 块，先抽 `createRenderPipeline` 与 `bindActivityEvents`；`commands/asset.rs`（313 行、最敏感 IPC 边界）0 测试，补 5~6 条用例；Rust 测试里 `E:\\models\\...` 字面量未加 `cfg(windows)` 守卫（测试套件实际不可跨平台跑）。
+
+【必须一并验证的（因本轮改动引入）】
+- 下次 `pnpm tauri dev` 时确认 **devCsp 下 HMR 正常**（本轮只测了 release，未验证 ws 连接）。
+- 找一个 **Draco/KTX2 压缩模型**做真实端到端加载（本轮用等价探针验证 blob worker + WASM 可用，未跑真实压缩模型）。
+- 若用户报"Draco/KTX2 模型加载失败"，**优先怀疑 CSP**。
+
+【明确不做（已有结论，别再翻案）】
+- i18n（用户可见中文约 508 条，单语产品）
+- HDR 减张数/降分辨率（需先定"桌面版是否必须离线可用"，属产品决策；HDR 占 dist 77%）
+- 字节级加载进度（§46.6 第 3 项）、拖入目录展开（第 4 项）—— 用户 2026-12-09 已明确不做
+
+【环境约束】
+- `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall 子进程 spawn 会被拒）。
+- `threejs-reference/`（24 文件）仍 untracked，**不要擅自处理**。
+- `PROJECT_MEMORY.md` 每记录后需再提交（受控文件）。
+- [2026-12-10 08:43] [行动指南] 后续：先人工验收 EP 按需引入的界面与 dev 模式 HMR，再做发布质量（profile.release/依赖改 rev/元数据/签名），最后 ViewerEngine 拆分与 asset.rs 补测 — model-viewer 剩余优化项（第二轮已完成日志/迁移/体积三块，以下为后续）。**当前所有改动仍未提交 git**：工作区 23 改 3 增（含新增 `src-tauri/migrations/0003_drop_granted_dirs.sql`、`src/utils/logger.js`、`src/utils/logger.test.js`），另有 untracked 的 `threejs-reference/`。
+
+【必须先做的人工验证（本轮留下的缺口）】
+1. **Element Plus 按需引入后的人工观感验证**：本轮只做了静态核对（35 个组件全部有实现有样式）与页内样式探针（el-message/message-box/overlay/button 全 OK），**没有成功点开侧栏与设置页**（屏幕自动化点击失败）。请手动点一遍：设置页的 `el-table`（授权清单）、光照面板的 `el-table`（主题列表）、`el-color-picker`、层级树的 `el-tree`、各 `el-slider`/`el-switch`。按需引入最典型的漏配表现是"组件能用但样式缺失"。
+2. **`pnpm tauri dev` 下 HMR**（上一轮遗留）：`devCsp` 已放行 `ws://localhost:5173`，但没在 dev 模式实测过。
+
+【剩余工作（发布质量类，建议一并做后再打包）】
+3. `[profile.release]`：`lto=true` + `codegen-units=1` + `strip=true` + `panic="abort"`（release exe 现有 25.65 MB，通常可缩 20~35%）。
+4. `tauri-plugin-sql` 从 `branch = "v2-sql-default"` 改 `rev = "dac7e6fcd941e564ad46d5a23e3105a9d77f2c34"`（当前锁文件已锁到该 rev，改法语义不变但不可漂移）。
+5. `Cargo.toml` 元数据（`description = "A Tauri App"`、`authors = ["you"]`、`license = ""`）+ `bundle.copyright`（实测 exe 的 `LegalCopyright` 为空）。
+6. 代码签名（实测 exe 与 NSIS 安装包均 `NotSigned`，SmartScreen 会拦）。无自动更新，README 需写明手动升级方式。
+7. `ViewerEngine.js`（1327 行 / 65 方法，构造函数独占 252 行）按职责拆 8 块，先抽 `createRenderPipeline` 与 `bindActivityEvents`。
+8. `commands/asset.rs`（313 行、最敏感 IPC 边界）**0 测试**；Rust 测试里 `E:\\models\\...` 字面量未加 `cfg(windows)` 守卫（测试套件实际不可跨平台跑）。
+9. 体积第二轮（若还要压）：`el-table` 是 EP 现在最大的单项，`Settings.vue` 的授权表只有 4 列 <20 行，可换原生 `<table>`；HDR 占 dist 大头（22.2 MB / 77%），减张数需先定"是否必须离线可用"的产品原则。
+
+【明确不做（已有结论，别再翻案）】
+- i18n（用户可见中文约 508 条，单语产品）
+- 字节级加载进度（§46.6 第 3 项）、拖入目录展开（第 4 项）—— 用户 2026-12-09 明确不做
+- `granted_dirs` 启动回灌（已删表，见 0003 迁移注释里的理由）
+
+【环境约束】
+- **新增 devDependency**：`unplugin-vue-components@32.1.0`（构建期插件，不进产物）。这是本轮唯一新增依赖。
+- `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall 子进程 spawn 被拒）。
+- 日志现在固定写 `~/.model-viewer/app/app.log`，轮转产物形如 `app_YYYY-MM-DD_HH-MM-SS.log`，保留 5 份、单份 2 MB；`%LOCALAPPDATA%\com.shinezer0.modelviewer\logs` 已不再使用。
+- 日志时间戳为 **UTC**（有意保持，换取格式稳定）；本地时间需 +8。
+- `threejs-reference/`（24 文件）仍 untracked，**不要擅自处理**。
+- `PROJECT_MEMORY.md` 每记录后需再提交（受控文件）。
+- 若用 Draco/KTX2 模型验证：可参考本轮做法 —— 在 `%TEMP%` 建临时 pnpm 项目装 `@gltf-transform/core|extensions|functions` + `draco3d`，用 `KHRDracoMeshCompression` + `draco()` 生成压缩 glb；验证完删目录。
+- [2026-12-10 09:00] [行动指南] 收尾：产物已可交付（安装包 14.75MB），待人工点验界面与 dev HMR，剩余 ViewerEngine 拆分与代码签名；附建议的提交拆分方案 — model-viewer 收尾状态与下一步（2026-12-10，第三轮结束）。**所有改动仍未提交 git**：工作区 24 改 3 增，另有 untracked 的 `threejs-reference/`。
+
+【已可交付的产物（本轮实测）】
+- `src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe` — **14.75 MB**，`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`
+- `src-tauri/target/release/model-viewer.exe` — **17.40 MB**
+- `bundle/nsis/` 里**同时有 0.1.0（16.27 MB，历史产物）与 1.0.0（14.75 MB）**，装新版用 1.0.0；两者 identifier 相同，覆盖安装即可
+- 质量基线：`cargo test` **65 passed**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **585/585**、`diagnose-sfc` 15/15
+
+【必须要做的人工验证（两轮都留下的缺口，优先级最高）】
+1. **界面观感人工点验**：EP 按需引入（第二轮）只做了静态核对 + 页内样式探针，**从未成功点开侧栏与设置页**（屏幕自动化点击失败）。要点的：设置页 `el-table`（授权清单）、光照面板 `el-table`（主题列表）、`el-color-picker`、层级树 `el-tree`、各 `el-slider`/`el-switch`、`ElMessageBox`（删除主题的确认框）。
+2. **`pnpm tauri dev` 下的 HMR**：`devCsp` 已放行 `ws://localhost:5173`，但从未在 dev 模式实测。
+
+【剩余工作（按建议顺序）】
+3. **`ViewerEngine.js` 拆分**（1327 行 / 65 方法，构造函数独占 252 行）——**有意留作独立一轮**，属结构重构，风险与发布改动不同。建议先抽构造函数里的 `createRenderPipeline` 与 `bindActivityEvents`（风险最低），每批保持公开方法签名不变；再按 `/* ---- */` 小节切分为 engine/renderLoop、resizeController、cameraController、displaySync、selectionController、environmentLoader、snapshot、dispose。
+4. **代码签名**（实测 exe 与安装包均 `NotSigned`）：SmartScreen 会拦，首次运行提示"未知发布者"。需 OV/EV 证书 + `bundle.windows.certificateThumbprint` 或 `signCommand`。
+5. 体积再压（可选）：`public/hdr` 8 张共 22.2 MB 占安装包大头；减张数/降分辨率需先定"桌面版是否必须离线可用"的产品原则（`vite.config.js` 注释写明是"必须"）。次选：`Settings.vue` 的授权表换原生 `<table>` 可去掉 `el-table`（EP 现在最大单项）。
+
+【明确不做（已有结论，别再翻案）】
+- i18n（用户可见中文约 508 条，单语产品）
+- 字节级加载进度（§46.6 第 3 项）、拖入目录展开（第 4 项）—— 用户 2026-12-09 明确不做
+- `granted_dirs` 启动回灌（表已由迁移 0003 删除）
+
+【环境约束（务必保持）】
+- `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall 子进程 spawn 被拒）。
+- `threejs-reference/`（24 文件）仍 untracked，**不要擅自处理**。
+- `PROJECT_MEMORY.md` 每记录后需再提交（受控文件）。
+- 日志：`~/.model-viewer/app/app.log`，单份 2 MB、保留 5 份、轮转名形如 `app_YYYY-MM-DD_HH-MM-SS.log`；时间戳为 **UTC**（有意，换格式稳定）；`%LOCALAPPDATA%\com.shinezer0.modelviewer\logs` 已不再使用。
+- 日志现在只记末段文件名（`paths::log_target`），完整路径只出现在**返回给前端的错误信息**里。
+- release 构建耗时约 1~2 分钟（`lto` + `codegen-units=1`），后台跑并留足时间。
+- 仍未做的一处：`Cargo.toml` 的 `license = ""` 为空，发布合规需补（但不确定用户想要哪个协议，**需要先问**）。
+
+【提交建议（若用户要求提交）】
+按职责拆成多个提交，不要一个 giant commit：① release profile + 依赖 rev + 元数据；② 日志轮转 + 脱敏（lib.rs/paths.rs + 各 command）；③ 迁移 0003 + 文档；④ 解码器去重 + EP 按需引入（vite.config.js/copy-decoders/main.js/package.json）；⑤ CSP + devtools feature；⑥ 受保护目录扩清单；⑦ logger + 全局错误处理；⑧ 测试补强（asset.rs/app_state.rs/asset_scope.rs）。文档与 README 的改动随对应功能提交，不要单独一个大 docs 提交。
+- [2026-12-10 09:26] [行动指南] 剩余仅两件：ViewerEngine.js 拆分（建议独立一轮）与代码签名（待用户决定）；附可交付产物、环境约束与提交拆分方案 — model-viewer 当前状态与剩余工作（2026-12-10，第四轮结束）。**所有改动仍未提交 git**：31 改 3 增（新增 `src-tauri/migrations/0003_drop_granted_dirs.sql`、`src/utils/logger.js`、`src/utils/logger.test.js`），另 untracked `threejs-reference/`（24 文件，**不要动**）。
+
+【可交付产物（实测）】
+- `src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe` — **14.75 MB**，`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`
+- `src-tauri/target/release/model-viewer.exe` — **17.40 MB**
+- `bundle/nsis/` 里同时有 0.1.0（16.27 MB 历史）与 1.0.0（14.75 MB），装新版用 1.0.0
+- 质量基线：`cargo test` **65 passed**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **587/587**（50 文件）、`diagnose-sfc` 15/15、`pnpm tauri build`（NSIS）成功
+
+【剩余工作，只有两件】
+1. **`ViewerEngine.js` 拆分**（`src/core/three/ViewerEngine.js`，1493 行 / 65 方法，构造函数独占约 250 行）。**有意留作独立一轮**——属结构重构，风险与验收方式都和发布/修复批次不同。建议路径：
+   - 先抽构造函数里的 `createRenderPipeline`（renderer + 后处理链 + CSS2D/CSS3D 层）与 `bindActivityEvents`（`activityEvents` 循环那个块），这两个是纯接线、无对外行为，风险最低；
+   - 再按文件内已有的 `/* ---- 小节 ---- */` 切分：渲染循环（332）、后处理（400）、相机平滑过渡（426）、显示设置（836）、动画 M4（941）、文件型环境贴图（1005）、模型与相机（1063）、可见性/层级/边界框（1255）；
+   - **每批保持公开方法签名不变**（`useViewerEngine.js` 与 `Viewer.vue` 依赖它们），拆完必须跑 `pnpm test` + 实机加载 glb/stl 各一次。
+2. **代码签名**（实测 exe 与安装包均 `NotSigned`）：需 OV/EV 证书 + `bundle.windows.certificateThumbprint` 或 `signCommand`。**需要用户决定是否购买**，不是技术问题。
+
+【明确不做（已有结论，别再翻案）】
+- i18n（用户可见中文约 508 条，单语产品）
+- 字节级加载进度（设计文档 §46.6 第 3 项）、拖入目录展开（第 4 项）—— 用户 2026-12-09 明确不做
+- `granted_dirs` 启动回灌（表已由迁移 0003 删除）
+- HDR 减张数/降分辨率（`public/hdr` 8 张 22.2 MB 占安装包大头，但 `vite.config.js` 注释写明桌面版**必须离线可用**；要改需先改这条产品原则）
+
+【环境约束（务必保持）】
+- `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall 子进程 spawn 被拒）。
+- `PROJECT_MEMORY.md` 每记录后需再提交（受控文件）。
+- `threejs-reference/`（24 文件）仍 untracked，用户未决定是否入库，**不要擅自处理**。
+- release 构建 **1~2 分钟**（`lto` + `codegen-units=1`），必须后台跑并留足超时，别当超时失败重试。
+- 日志：`~/.model-viewer/app/app.log`，2 MB × 保 5 份，轮转名 `app_YYYY-MM-DD_HH-MM-SS.log`，时间戳为 **UTC**（有意，换格式稳定）；`%LOCALAPPDATA%\com.shinezer0.modelviewer\logs` 已不再使用；日志只记末段文件名（`paths::log_target`），完整路径只在返回给前端的错误信息里。
+- `Cargo.toml` 的 `license = ""` 仍为空，发布合规需补，但**要先问用户选哪个协议**。
+
+【可用的小工具/做法（本项目已建成的）】
+- 实机验证模型：`G:\.cache\测试文件\models\茶壶.glb`（17.8 MB，含贴图）；性能样本 `large-100352.stl`。
+- UI 自动化探针模式：`src/utils/xxx.tmp.js` + `main.js` 里 `setTimeout` 动态 import，结果用 `logFrontend` 写进 app.log 再读日志；验证完删文件并复查无残留。
+- 生成 Draco 压缩测试模型（验证解码器路径用）：`%TEMP%` 建临时 pnpm 项目装 `@gltf-transform/core|extensions|functions` + `draco3d`，用 `KHRDracoMeshCompression` + `draco()`，加载后看 HUD 三角面数是否非 0。
+
+【提交建议（若用户要求提交，别一个 giant commit）】
+按职责拆：① release profile + 依赖 rev + 元数据；② 日志轮转 + 脱敏（lib.rs/paths.rs + 各 command）；③ 迁移 0003 + 文档；④ 解码器去重 + EP 按需引入（vite.config.js/copy-decoders/main.js/package.json/pnpm-lock）；⑤ CSP + devtools feature；⑥ 受保护目录扩清单；⑦ logger + 全局错误处理；⑧ 测试补强（asset.rs/app_state.rs/asset_scope.rs/useHotkeys）；⑨ 前端文案 + a11y + loadError。文档与 README 随对应功能提交，不要单开 docs 提交。
+- [2026-12-10 09:44] [行动指南] 剩余：ViewerEngine 第 3 批(循环调度)、代码签名(待用户决定)、license 补全(待问)；附"7 行日志"实机验证口诀与残留进程陷阱 — model-viewer 当前状态与剩余工作（2026-12-10，第五轮结束）。**所有改动仍未提交 git**：33 改 5 增，另 untracked `threejs-reference/`（24 文件，**不要动**）。
+
+【可交付产物（实测，第五轮重新打包过）】
+- `src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe` — **14.75 MB**，`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`
+- `src-tauri/target/release/model-viewer.exe` — **17.40 MB**
+- 质量基线：`cargo test` **65 passed**、clippy 干净、`pnpm test` **587/587**（50 文件）、`diagnose-sfc` 15/15
+
+【剩余工作（三件，按建议顺序）】
+1. **ViewerEngine 拆分第 3 批**（当前 1258 行，构造函数仍约 190 行）。待抽的两类职责：
+   - **循环调度** → 建议 `engineLoop.js`：`createRenderLoop`（onFrame）、`fpsSampleStart`/`fpsFrameCount`、`createResizeScheduler` + `ResizeObserver`（含 `suspended` 判空注释）整体搬走；解绑点仍在 `dispose()` 里（`resizeObserver.disconnect()` + `resizeScheduler.cancel()`），要注意与第 2 批同样的"绑定/解绑成对"原则。
+   - 抽完构造函数可降到约 80 行。
+   - **每批完成必须实机跑一次，确认日志仍是 7 行**（见下方"验证口诀"）。
+2. **代码签名**（实测 `NotSigned`）：需 OV/EV 证书 + `bundle.windows.certificateThumbprint` 或 `signCommand`。**这是采购决策，需要用户决定**，不是技术障碍。
+3. **`Cargo.toml` 的 `license = ""`** 仍为空，发布合规需补，但**要先问用户选哪个协议**。
+
+【本轮未验证、后续若动到需补验的路径】
+`dispose()` 的完整路径：`suspend`/`resume`、`setLowPerformance` 切换、WebGL 上下文丢失恢复 —— 拆分没动这些逻辑，但第 2 批迁出了它们相邻的事件解绑，建议下次改动时顺手实机过一遍。
+
+【实机验证口诀（本轮新增，很省时间）】
+正常启动加载一个模型 = **7 行日志**：
+```
+app initialised
+startup_model_path: ...待打开文件 Some("xxx.glb")
+probe_model_file 开始
+probe_model_file 完成 ... 嗅探=... 大小=...
+allow_asset_paths 开始
+授权成功 ...: 目录=Some("models\\") ...
+allow_asset_paths 完成: 成功 1 条, 失败 0 条
+```
+**只有 1 行 = 前端引擎构造抛错**（本轮 `createRenderPipeline` 漏 import 就是这么发现的）。
+配套：跑之前先 `Get-Process -Name model-viewer | Stop-Process -Force`——残留实例会被单实例插件拦住，新进程的参数被转发给它，表现为"启动后空态、没有模型"，极易误判成代码坏了（本轮踩过一次）。
+
+【环境约束（务必保持）】
+- `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall 子进程 spawn 被拒）。
+- `PROJECT_MEMORY.md` 每记录后需再提交（受控文件）。
+- `threejs-reference/`（24 文件）仍 untracked，用户未决定是否入库，**不要擅自处理**。
+- release 构建 **1~2 分钟**（`lto` + `codegen-units=1`），必须后台跑并留足超时，别当超时失败重试。
+- 日志：`~/.model-viewer/app/app.log`，2 MB × 保 5 份，时间戳 **UTC**（有意，换格式稳定）；日志只记末段文件名（`paths::log_target`），完整路径只在返回给前端的错误信息里。
+- 实机验证模型：`G:\.cache\测试文件\models\茶壶.glb`（17.8 MB，含贴图）。
+
+【提交建议（若用户要求提交，别一个 giant commit）】
+按职责拆：① release profile + 依赖 rev + 元数据；② 日志轮转 + 脱敏；③ 迁移 0003 + 文档；④ 解码器去重 + EP 按需引入；⑤ CSP + devtools feature；⑥ 受保护目录扩清单；⑦ logger + 全局错误处理；⑧ 测试补强（asset.rs/app_state.rs/asset_scope.rs/useHotkeys/wiring）；⑨ 前端文案 + a11y + loadError；⑩ **ViewerEngine 拆分（含 2 个新模块 + wiring 测试改动，单独一个提交，便于回溯）**。文档与 README 随对应功能提交，不要单开 docs 提交。
+- [2026-12-10 10:09] [行动指南] 下一步建议提交（33 文件跨 10 职责，附 10 提交拆分方案）；剩余仅代码签名与 license 两项待用户决策 — model-viewer 当前状态与剩余工作（2026-12-10，第六轮结束）。**所有改动仍未提交 git**：33 改 6 增，另 untracked `threejs-reference/`（24 文件，**不要动**）。
+
+【可交付产物（第六轮重新打包过）】
+- `src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe` — **14.75 MB**，`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`
+- `src-tauri/target/release/model-viewer.exe` — **17.40 MB**
+- 质量基线：`cargo test` **65 passed**、clippy 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15
+
+【最高优先级：建议提交（工作区已过大）】
+累计 33 文件改动、跨约 10 项职责、1925 插入 / 281 删除。继续叠加会让回溯与二分定位变难。**建议按职责拆 10 个提交**（方案已多轮确认，见下），提交前需先问用户确认粒度。
+建议拆分：
+① release profile + 依赖改 rev + 元数据；
+② 日志轮转 + 路径脱敏（lib.rs/paths.rs + 各 command）；
+③ 迁移 0003 删除 granted_dirs + 文档；
+④ 解码器去重 + Element Plus 按需引入（vite.config.js/copy-decoders/main.js/package.json/pnpm-lock）；
+⑤ CSP + devtools feature（tauri.conf.json/Cargo.toml）；
+⑥ 受保护目录扩清单（asset_scope.rs + 前端文案）；
+⑦ logger + 全局错误处理（utils/logger.js + main.js + Viewer.vue）；
+⑧ 测试补强（asset.rs/app_state.rs/asset_scope.rs/useHotkeys.test.js）；
+⑨ 前端文案 + a11y + loadError（ModelInfoPanel/ModelTreePanel/LightingPanel/RecentFilesList/Settings/Viewer）；
+⑩ **ViewerEngine 拆分**（含 3 个新模块 + wiring 测试改动，单独一个提交便于回溯）。
+文档与 README 随对应功能提交，不要单开 docs 提交。
+
+【剩余待决策（都需要用户拍板，不是技术问题）】
+1. **代码签名**：实测 exe 与 NSIS 安装包均 `NotSigned`，SmartScreen 会拦，首次运行提示"未知发布者"（README 已写明这是预期）。需 OV/EV 证书 + `bundle.windows.certificateThumbprint` 或 `signCommand`。
+2. **`Cargo.toml` 的 `license = ""`** 为空，发布合规需补，但要先问选哪个协议。
+
+【可选后续（非必须）】
+- **`dispose()` 完整路径实机验证**：`suspend`/`resume`、`setLowPerformance` 切换、WebGL 上下文丢失恢复。第 3 批恰好迁出了与 dispose 相邻的尺寸观察/待处理帧解绑，这是当前风险最高的一块未验证区域。无自动化手段（需真实 WebGL 上下文丢失事件），只能手动：跳到设置页再返回（触发 keep-alive deactivate/activate → suspend/resume），以及在设置页切"低性能模式"。
+- 若还要压体积：`Settings.vue` 授权表换原生 `<table>` 可去掉 `el-table`（EP 现最大单项）；`public/hdr` 22.2 MB 占安装包大头但受"必须离线可用"约束。
+
+【实机验证口诀（已固化，每轮都用）】
+正常启动加载一个模型 = **7 行日志**（app initialised → startup_model_path → probe_model_file 开始/完成 → allow_asset_paths 开始 → 授权成功 → allow_asset_paths 完成）。**只有 1 行 = 前端引擎构造抛错**（如漏 import 的 ReferenceError）。
+两个配套动作：① 跑之前 `Get-Process -Name model-viewer | Stop-Process -Force`（残留实例会被单实例插件拦住，新进程参数被转发，表现为"启动后空态"，极易误判成代码坏了）；② build 成功 + 测试全绿不等于验证通过，必须实机跑。
+
+【环境约束（务必保持）】
+- `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall 子进程 spawn 被拒）。
+- `PROJECT_MEMORY.md` 每记录后需再提交（受控文件）。
+- `threejs-reference/`（24 文件）仍 untracked，用户未决定是否入库，**不要擅自处理**。
+- release 构建 **1~2 分钟**（`lto` + `codegen-units=1`），后台跑并留足超时。
+- 日志：`~/.model-viewer/app/app.log`，2 MB × 保 5 份，时间戳 **UTC**（有意，换格式稳定）；只记末段文件名（`paths::log_target`），完整路径只在返回给前端的错误信息里。
+- 实机验证模型：`G:\.cache\测试文件\models\茶壶.glb`（17.8 MB，含贴图）。
+
+【明确不做（已有结论，别再翻案）】
+i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已删）；HDR 减张（受离线可用原则约束）。
+- [2026-12-10 10:35] [行动指南] 优先提交（33 文件跨 10 职责）；待补两项验证：低性能模式(需DPR>1且读getPixelRatio)、WebGL上下文丢失恢复；附 UI 验证可靠手段与本机 DPR=1 约束 — model-viewer 当前状态与剩余工作（2026-12-10，第七轮结束）。**所有改动仍未提交 git**：33 改 6 增（2038 插入 / 281 删除），另 untracked `threejs-reference/`（24 文件，**不要动**）。
+
+【最高优先级：提交】
+工作区已跨约 10 项职责、积累 33 文件改动。继续叠加会让回溯与二分定位变难。**建议按职责拆 10 个提交**（提交前需问用户确认粒度）：
+① release profile + 依赖改 rev + 元数据；② 日志轮转 + 路径脱敏；③ 迁移 0003 删 granted_dirs + 文档；④ 解码器去重 + EP 按需引入；⑤ CSP + devtools feature；⑥ 受保护目录扩清单；⑦ logger + 全局错误处理；⑧ 测试补强（asset.rs/app_state.rs/asset_scope.rs/useHotkeys）；⑨ 前端文案 + a11y + loadError；⑩ ViewerEngine 拆分（含 3 新模块 + wiring 测试）。
+文档与 README 随对应功能提交，不要单开 docs 提交。
+
+【可交付产物（第七轮重新打包过，均实测）】
+- `src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe` — **14.75 MB**，`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`
+- `src-tauri/target/release/model-viewer.exe` — **17.40 MB**
+- 质量基线：`cargo test` **65 passed**、clippy 干净、`pnpm test` **588/588**（50 文件）、`diagnose-sfc` 15/15、`pnpm build` 与 `pnpm tauri build`（NSIS）成功
+
+【两个仍未验证的路径（若继续，优先补）】
+1. **低性能模式切换的运行期效果**（DPR=1 环境下不可测）。正确验法：直接读 `renderer.getPixelRatio()`（不要反推 canvas buffer），并需要 DPR > 1 的环境，或临时调高 `pixelRatioLimit` 制造区分度。探针必须**先证明测量有区分度**（前后无差异时不能判通过，要区分"功能失效"与"测量盲区"）。
+2. **WebGL 上下文丢失恢复**：零覆盖。需主动触发 `WEBGL_lose_context` 扩展（`canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()`），然后确认 `onContextLost` 回调被调用、界面给出提示、`restoreContext()` 后能恢复渲染。
+
+【待用户决策（非技术问题）】
+- **代码签名**：exe 与安装包均 `NotSigned`，SmartScreen 会拦，首次运行提示"未知发布者"（README 已写明）。需 OV/EV 证书 + `bundle.windows.certificateThumbprint` 或 `signCommand`。
+- **`Cargo.toml` 的 `license = ""`** 为空，发布合规需补，需先问选哪个协议。
+
+【实机验证口诀（已固化，每轮都用）】
+正常启动加载一个模型 = **7 行日志**（app initialised → startup_model_path → probe_model_file 开始/完成 → allow_asset_paths 开始 → 授权成功 → allow_asset_paths 完成）。**只有 1 行 = 前端引擎构造抛错**（如漏 import 的 ReferenceError）。
+配套：① 跑之前 `Get-Process -Name model-viewer | Stop-Process -Force`（残留实例会被单实例插件拦住，参数被转发，表现为"启动后空态"，易误判成代码坏了）；② build 成功 + 测试全绿 ≠ 验证通过。
+
+【UI 验证的可靠手段（本轮进一步确认）】
+- **页内 DOM 探针 + 读日志** 是唯一可靠路径：`src/utils/xxx.tmp.js` + `main.js` 里 `setTimeout` 动态 import，结果用 `logFrontend` 写进 app.log；验证完删文件并复查无残留。
+- **不要依赖窗口抢焦点**（`SetForegroundWindow` 常被 Windows 前台锁拒绝，本轮 12 次全失败）。
+- **截屏要截窗口不要全屏**：`GetWindowRect` + `CopyFromScreen(rect)`；P/Invoke 带 `out RECT` 要用 `-TypeDefinition` 完整 C# 声明；PowerShell 变量名不区分大小写（`$h` 会互相覆盖）。
+- **验证切页/暂停恢复**：走真实 UI 交互（`.click()` 进设置页触发 keep-alive），不要直接调 `engine.suspend()`——后者只验函数，不验接线。
+
+【环境约束（务必保持）】
+- `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall 子进程 spawn 被拒）。
+- `PROJECT_MEMORY.md` 每记录后需再提交（受控文件）。
+- `threejs-reference/`（24 文件）仍 untracked，用户未决定是否入库，**不要擅自处理**。
+- release 构建 **1~2 分钟**（`lto` + `codegen-units=1`），后台跑并留足超时。
+- 日志：`~/.model-viewer/app/app.log`，2 MB × 保 5 份，时间戳 **UTC**（有意，换格式稳定）；只记末段文件名（`paths::log_target`），完整路径只在返回给前端的错误信息里。
+- 实机验证模型：`G:\.cache\测试文件\models\茶壶.glb`（17.8 MB，含贴图）。本机 `devicePixelRatio = 1`、屏幕 3440x1440。
+
+【明确不做（已有结论，别再翻案）】
+i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已删）；HDR 减张（受"必须离线可用"约束）。
 
 ## 备注 Notes
 

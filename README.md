@@ -44,7 +44,9 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单测
 - 模型统计：网格数、顶点数、三角面数、材质与贴图数、点/线数、骨骼蒙皮
 - **格式真实性校验**：按文件头魔数嗅探，扩展名与真实格式不一致时按真实格式加载并提示
 - 内置 **Draco / KTX2(Basis) / Meshopt** 解码能力（解码器本地化，完全离线）
-- 桌面端的安全授权模型：只对用户主动打开/拖入的文件所在目录开放 asset 协议读取，可在设置页查看与撤销
+- 桌面端的安全授权模型：只对用户主动打开/拖入的文件所在目录开放 asset 协议读取，可在设置页查看与撤销。
+  **授权只在本次运行内有效**，不写库（`granted_dirs` 表已随迁移 0003 删除）——按路径重开时会重新走一遍授权；
+  受保护目录（磁盘根目录、用户主目录及其桌面/文档/下载等子目录、系统目录）拒绝整树授权，自动退化为仅授权该文件
 - 外部资源缺失（`.bin` / `.mtl` / 贴图）不静默失败，会在信息面板列出，并提供**「授权所在目录并重试」**一键补权限重开
 
 **M1 — 相机与显示**
@@ -141,8 +143,12 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单测
 
 > **当前版本 1.0.0**（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处同步；界面「关于」里的版本号由 vite 在构建期从 `package.json` 注入，不再硬编码）。
 > 1.0.0 的判定依据：M0~M6 七项里程碑全部完成、装包验收四项通过、性能基准达标（10 万面 81 fps / 40 万面 74.7 fps）。
-> **安装包已产出**：`src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe`（16.27 MB，
-> `FileVersion` / `ProductVersion` 均为 1.0.0）。已装的 0.1.0 直接覆盖安装即可；两者 `identifier` 相同，不会并存两条卸载记录。
+> **安装包已产出**：`src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe`（**14.75 MB**，
+> `FileVersion` / `ProductVersion` 均为 1.0.0，`LegalCopyright` 已填）。已装的 0.1.0 直接覆盖安装即可；
+> 两者 `identifier` 相同，不会并存两条卸载记录。
+>
+> **升级方式：手动覆盖安装**（当前**没有**自动更新通道，也没有代码签名——首次运行 Windows 会提示
+> "未知发布者"，属预期现象，点「更多信息 → 仍要运行」即可）。看到新版本时下载新安装包直接覆盖安装。
 
 ## 收尾状态（M6 第 7 项：全部通过）
 
