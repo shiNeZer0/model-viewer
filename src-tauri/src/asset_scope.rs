@@ -350,17 +350,164 @@ fn normalize_for_compare(path: &Path) -> String {
     text
 }
 
-/// 受保护目录：盘根与用户主目录。
-/// 对它们整树授权等于放开整个磁盘/用户空间，收益（OBJ 贴图）远小于风险。
+/// 受保护目录：盘根、共享根、用户主目录及其"一层"敏感子目录、系统目录。
+///
+/// 为什么不能只判盘根和 `$HOME`：真实使用中模型放在 `C:\Users\xxx\Documents` 或
+/// `%TEMP%` 下远比放在盘根下常见，而对这些目录整树授权等于把整个「文档 / 临时 / 配置」
+/// 空间递归开放给 WebView —— 收益（同目录的贴图与 .mtl）远小于风险。
+///
+/// 判据是「该目录本身」是否敏感，而不是"是否在敏感目录下"：`C:\Users\xxx\Documents\models`
+/// 允许整树授权（用户主动选的工程目录），但 `C:\Users\xxx\Documents` 本身不允许。
 pub fn is_protected_dir(dir: &Path, home: Option<&Path>) -> bool {
+    // 1) 盘根 / 共享根：E:\、\\server\share\
+    if is_root_like(dir) {
+        return true;
+    }
+
+    let target = normalize_for_compare(dir);
+
+    // 2) 用户主目录本身
+    if let Some(home) = home {
+        if target == normalize_for_compare(home) {
+            return true;
+        }
+    }
+
+    // 3) 主目录的"一层"敏感子目录：桌面 / 文档 / 下载 / 应用数据 / 临时目录等。
+    //    只拦这些目录本身，不拦它们的子目录（用户可以把模型放进 Documents\models 这样的工程目录）。
+    if let Some(home) = home {
+        let home_norm = normalize_for_compare(home);
+        for name in SENSITIVE_CHILD_DIRS {
+            if target == child_of(&home_norm, name) {
+                return true;
+            }
+        }
+    }
+
+    // 4) 系统级目录（不依赖 home 的绝对路径）
+    for candidate in SYSTEM_PROTECTED_DIRS {
+        if target == normalize_for_compare(Path::new(candidate)) {
+            return true;
+        }
+    }
+
+    // 5) 其他用户的家目录：C:\Users\someone-else
+    if let Some(parent) = parent_for_compare(dir) {
+        if is_users_container(&parent) {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// 判断是否为「根」：Windows 的盘根与 UNC 共享根，Unix 的 `/`。
+///
+/// 不能只用 `dir.parent().is_none()`：
+/// - Windows 下 `Path::new("\\\\server\\share")` 的 parent 是 `None`（共享根，应保护）；
+/// - 但 `\\\\?\\C:\\`、`\\\\.\\C:\\` 这类 verbatim/device 前缀的 parent 行为与普通路径不同，
+///   统一在字符串层面识别更稳。
+fn is_root_like(dir: &Path) -> bool {
     if dir.parent().is_none() {
         return true;
     }
-    match home {
-        Some(home) => normalize_for_compare(dir) == normalize_for_compare(home),
-        None => false,
+    let text = dir.to_string_lossy();
+    let trimmed = text.trim_end_matches(['\\', '/']);
+    // "" / "C:" / "\\\\server\\share" / "//server/share"
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        return true;
+    }
+    // UNC：去掉开头的分隔符后只剩 "server\share" 两段，即共享根
+    if text.starts_with("\\\\") || text.starts_with("//") {
+        let rest = text.trim_start_matches(['\\', '/']);
+        let segments: Vec<&str> = rest.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+        // 只有共享名的情况：\\server\share
+        if segments.len() <= 2 {
+            return true;
+        }
+    }
+    false
+}
+
+/// 在已归一化的路径后面拼一层子目录名（归一化已统一分隔符，Windows 用小写）
+fn child_of(normalized_parent: &str, name: &str) -> String {
+    let separator = if cfg!(windows) { '\\' } else { '/' };
+    let mut text = normalized_parent.trim_end_matches(['\\', '/']).to_string();
+    text.push(separator);
+    if cfg!(windows) {
+        text.push_str(&name.to_lowercase());
+    } else {
+        text.push_str(name);
+    }
+    text
+}
+
+/// 取父目录并按同一套规则归一化（供"是否位于用户目录容器下"的判断使用）
+fn parent_for_compare(dir: &Path) -> Option<String> {
+    dir.parent().map(normalize_for_compare)
+}
+
+/// 是否为「装用户家目录的容器」：`C:\Users`、`/Users`、`/home`
+fn is_users_container(normalized: &str) -> bool {
+    let text = normalized.trim_end_matches(['\\', '/']);
+    if cfg!(windows) {
+        // 形如 "c:\\users"：盘符 + ":\" + "users"
+        text.len() > 6 && text.ends_with(":\\users") && text.as_bytes()[0].is_ascii_alphabetic()
+    } else {
+        text == "/users" || text == "/home"
     }
 }
+
+/// 用户主目录下的敏感一层子目录（Windows 与 Unix 的家目录布局都在此列）
+const SENSITIVE_CHILD_DIRS: &[&str] = &[
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Pictures",
+    "Videos",
+    "Music",
+    "AppData",
+    "ApplicationData",
+    "Local Settings",
+    "Saved Games",
+    "OneDrive",
+    "桌面",
+    "文档",
+    "下载",
+    "图片",
+    "视频",
+    "音乐",
+];
+
+/// 与 home 无关的系统级受保护目录（跨平台按需命中）
+const SYSTEM_PROTECTED_DIRS: &[&str] = &[
+    // Windows
+    "C:\\Windows",
+    "C:\\Windows\\System32",
+    "C:\\Program Files",
+    "C:\\Program Files (x86)",
+    "C:\\ProgramData",
+    "C:\\Users",
+    "C:\\$Recycle.Bin",
+    // Unix
+    "/etc",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/var",
+    "/boot",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/root",
+    "/Users",
+    "/System",
+    "/Library",
+    "/Applications",
+];
 
 /// 在应用 scope 之前校验授权范围（目录模式才需要）
 pub fn ensure_dir_grantable(plan: &GrantPlan, home: Option<&Path>) -> Result<(), GrantError> {
@@ -558,14 +705,31 @@ mod tests {
 
     #[test]
     fn plan_grant_parent_modes() {
-        let plan = plan_grant(Path::new("E:\\models\\robot.obj"), GrantMode::Parent).unwrap();
-        assert_eq!(plan.dir, Some(PathBuf::from("E:\\models")));
-        assert!(!plan.recursive);
+        // 这个用例依赖 `Path::parent()` 的分隔符语义，必须按平台分支写：
+        // 在 Unix 上 `E:\models\robot.obj` 是**单个**路径分量（反斜杠是普通字符），
+        // parent() 会得到空路径，断言值完全不同。
+        #[cfg(windows)]
+        {
+            let plan = plan_grant(Path::new("E:\\models\\robot.obj"), GrantMode::Parent).unwrap();
+            assert_eq!(plan.dir, Some(PathBuf::from("E:\\models")));
+            assert!(!plan.recursive);
 
-        let plan =
-            plan_grant(Path::new("E:\\models\\robot.obj"), GrantMode::ParentRecursive).unwrap();
-        assert_eq!(plan.dir, Some(PathBuf::from("E:\\models")));
-        assert!(plan.recursive);
+            let plan =
+                plan_grant(Path::new("E:\\models\\robot.obj"), GrantMode::ParentRecursive).unwrap();
+            assert_eq!(plan.dir, Some(PathBuf::from("E:\\models")));
+            assert!(plan.recursive);
+        }
+        #[cfg(not(windows))]
+        {
+            let plan = plan_grant(Path::new("/models/robot.obj"), GrantMode::Parent).unwrap();
+            assert_eq!(plan.dir, Some(PathBuf::from("/models")));
+            assert!(!plan.recursive);
+
+            let plan =
+                plan_grant(Path::new("/models/robot.obj"), GrantMode::ParentRecursive).unwrap();
+            assert_eq!(plan.dir, Some(PathBuf::from("/models")));
+            assert!(plan.recursive);
+        }
     }
 
     #[test]
@@ -610,6 +774,120 @@ mod tests {
     }
 
     #[test]
+    fn protected_dir_covers_sensitive_children_of_home() {
+        #[cfg(windows)]
+        {
+            let home = Path::new("C:\\Users\\shunz");
+            // 一层敏感子目录本身受保护 —— 这是"打开 Documents 下的模型把整个文档目录开放"那个漏洞
+            for name in ["Documents", "Downloads", "Desktop", "AppData", "OneDrive"] {
+                let dir = home.join(name);
+                assert!(
+                    is_protected_dir(&dir, Some(home)),
+                    "{name} 应被视为受保护目录"
+                );
+                // 大小写变体同样命中
+                let upper = PathBuf::from(dir.to_string_lossy().to_uppercase());
+                assert!(is_protected_dir(&upper, Some(home)), "{name} 的大写变体应命中");
+            }
+            // 但它们的子目录允许（用户主动建的工程目录）
+            assert!(!is_protected_dir(
+                Path::new("C:\\Users\\shunz\\Documents\\models"),
+                Some(home)
+            ));
+            assert!(!is_protected_dir(
+                Path::new("C:\\Users\\shunz\\Downloads\\robot"),
+                Some(home)
+            ));
+        }
+        #[cfg(not(windows))]
+        {
+            let home = Path::new("/home/shunz");
+            for name in ["Documents", "Downloads", "Desktop"] {
+                let dir = home.join(name);
+                assert!(is_protected_dir(&dir, Some(home)), "{name} 应被视为受保护目录");
+            }
+            assert!(!is_protected_dir(
+                Path::new("/home/shunz/Documents/models"),
+                Some(home)
+            ));
+        }
+    }
+
+    #[test]
+    fn protected_dir_covers_other_user_profiles_and_system_dirs() {
+        #[cfg(windows)]
+        {
+            let home = Path::new("C:\\Users\\shunz");
+            // C:\Users 是"装所有家目录的容器"，不是 home 本身，也不能整树授权
+            assert!(is_protected_dir(Path::new("C:\\Users"), Some(home)));
+            // 其他用户的家目录
+            assert!(is_protected_dir(Path::new("C:\\Users\\other"), Some(home)));
+            // 系统目录
+            assert!(is_protected_dir(Path::new("C:\\Windows"), Some(home)));
+            assert!(is_protected_dir(Path::new("C:\\Program Files"), Some(home)));
+            assert!(is_protected_dir(Path::new("C:\\ProgramData"), Some(home)));
+            // 系统目录的子目录不在本判据范围内（过严会误伤合法工程目录）
+            assert!(!is_protected_dir(
+                Path::new("C:\\Windows\\Temp\\models"),
+                Some(home)
+            ));
+        }
+        #[cfg(not(windows))]
+        {
+            let home = Path::new("/home/shunz");
+            assert!(is_protected_dir(Path::new("/home"), Some(home)));
+            assert!(is_protected_dir(Path::new("/home/other"), Some(home)));
+            assert!(is_protected_dir(Path::new("/etc"), Some(home)));
+            assert!(is_protected_dir(Path::new("/usr"), Some(home)));
+        }
+    }
+
+    #[test]
+    fn protected_dir_detects_unc_share_root() {
+        #[cfg(windows)]
+        {
+            // 共享根本身必须保护：整树授权等于把整个网络共享开放
+            assert!(is_protected_dir(Path::new("\\\\nas\\public"), None));
+            assert!(is_protected_dir(Path::new("//nas/public"), None));
+            // 共享下的子目录可授权（否则 OBJ+贴图放共享盘就没救了）
+            assert!(!is_protected_dir(
+                Path::new("\\\\nas\\public\\models"),
+                None
+            ));
+        }
+    }
+
+    #[test]
+    fn protected_dir_keeps_normal_project_dirs_grantable() {
+        // 回归：扩展保护清单后，普通盘符下的工程目录必须仍然可以整树授权
+        #[cfg(windows)]
+        {
+            let home = Path::new("C:\\Users\\shunz");
+            for dir in [
+                "E:\\models",
+                "E:\\models\\robot",
+                "D:\\work\\3d\\assets",
+                "C:\\Users\\shunz\\Documents\\models\\robot",
+            ] {
+                assert!(
+                    !is_protected_dir(Path::new(dir), Some(home)),
+                    "{dir} 不应被视为受保护目录"
+                );
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let home = Path::new("/home/shunz");
+            for dir in ["/home/shunz/models", "/mnt/data/models", "/opt/3d/assets"] {
+                assert!(
+                    !is_protected_dir(Path::new(dir), Some(home)),
+                    "{dir} 不应被视为受保护目录"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn ensure_dir_grantable_rejects_protected_dir_only() {
         #[cfg(windows)]
         {
@@ -636,6 +914,32 @@ mod tests {
             let plan = plan_grant(Path::new("C:\\Users\\shunz\\robot.glb"), GrantMode::File).unwrap();
             assert!(ensure_dir_grantable(&plan, Some(home)).is_ok());
             let plan = plan_grant(Path::new("E:\\robot.glb"), GrantMode::File).unwrap();
+            assert!(ensure_dir_grantable(&plan, Some(home)).is_ok());
+        }
+        // 没有这个分支的话，本用例在其他平台上会"零断言通过"——看起来绿灯，实则什么都没验。
+        #[cfg(not(windows))]
+        {
+            let home = Path::new("/home/shunz");
+
+            let plan =
+                plan_grant(Path::new("/mnt/models/robot.glb"), GrantMode::ParentRecursive).unwrap();
+            assert!(ensure_dir_grantable(&plan, Some(home)).is_ok());
+
+            // 文件直接在根目录下：父目录是 `/`，受保护
+            let plan = plan_grant(Path::new("/robot.glb"), GrantMode::ParentRecursive).unwrap();
+            let error = ensure_dir_grantable(&plan, Some(home)).unwrap_err();
+            assert!(error.code().starts_with("GRANT_REFUSED_PROTECTED_DIR"));
+
+            // 文件在主目录下：受保护
+            let plan =
+                plan_grant(Path::new("/home/shunz/robot.glb"), GrantMode::ParentRecursive).unwrap();
+            let error = ensure_dir_grantable(&plan, Some(home)).unwrap_err();
+            assert!(error.code().starts_with("GRANT_REFUSED_PROTECTED_DIR"));
+
+            // 只授权单文件时不判定目录
+            let plan = plan_grant(Path::new("/home/shunz/robot.glb"), GrantMode::File).unwrap();
+            assert!(ensure_dir_grantable(&plan, Some(home)).is_ok());
+            let plan = plan_grant(Path::new("/robot.glb"), GrantMode::File).unwrap();
             assert!(ensure_dir_grantable(&plan, Some(home)).is_ok());
         }
     }

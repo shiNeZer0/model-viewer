@@ -1,8 +1,13 @@
 //! 运行时状态：本进程内已授予 asset 协议访问权的路径集合。
 //!
-//! 职责划分：
-//! - Rust 侧只维护“本次运行期间”的授权（因为 scope 是进程内状态）；
-//! - 持久化由前端写入 `granted_dirs` 表，启动时再回灌进来（见设计文档 §5.2）。
+//! 设计取舍：授权**只在本次运行内有效**，不落库。
+//!
+//! 早期设计文档曾计划把授权目录写进 `granted_dirs` 表、启动时回灌（§5.2），
+//! 但该表从未被任何代码读写（2026-12-10 核实：表内 0 行），已由迁移 0003 删除。
+//! 不实现"启动自动回灌"的理由：那等于进程一启动就把上次用过的目录整树开放给 WebView，
+//! 而用户没有在本次运行里同意过，与"只对用户主动打开的文件开放"的安全承诺冲突。
+//! 现在按路径重开（最近文件 / 双击关联文件）时会**重新走一遍** `allow_asset_paths`，
+//! 权限来源始终是"用户这次确实点了这个文件"。
 
 use std::{
     path::{Path, PathBuf},
@@ -92,68 +97,92 @@ impl AppState {
 mod tests {
     use super::*;
 
-    fn rec(path: &str, is_dir: bool, recursive: bool) -> GrantRecord {
-        GrantRecord::new(PathBuf::from(path), is_dir, recursive)
+    /// 测试用路径构造器：**按平台生成带正确分隔符的路径**。
+    ///
+    /// 为什么不能用 `E:\models` 字面量：`covers` 用的是 `Path::starts_with`，
+    /// 它按**路径分量**比较。在 Unix 上 `"E:\models\sub\a.glb"` 是单个分量
+    /// （反斜杠只是普通字符），于是"子目录是否被覆盖"这类断言在 Linux/macOS 上
+    /// 会全部失败或全部变成恒真 —— 测试套件实际不可跨平台运行。
+    #[cfg(windows)]
+    fn p(parts: &[&str]) -> PathBuf {
+        let mut path = PathBuf::from(r"E:\");
+        for part in parts {
+            path.push(part);
+        }
+        path
+    }
+
+    #[cfg(not(windows))]
+    fn p(parts: &[&str]) -> PathBuf {
+        let mut path = PathBuf::from("/");
+        for part in parts {
+            path.push(part);
+        }
+        path
+    }
+
+    fn rec_of(parts: &[&str], is_dir: bool, recursive: bool) -> GrantRecord {
+        GrantRecord::new(p(parts), is_dir, recursive)
     }
 
     #[test]
     fn insert_is_idempotent() {
         let state = AppState::default();
-        assert!(state.insert(rec("E:\\models", true, true)));
-        assert!(!state.insert(rec("E:\\models", true, true)));
+        assert!(state.insert(rec_of(&["models"], true, true)));
+        assert!(!state.insert(rec_of(&["models"], true, true)));
         assert_eq!(state.len(), 1);
     }
 
     #[test]
     fn same_path_with_different_recursive_is_distinct() {
         let state = AppState::default();
-        assert!(state.insert(rec("E:\\models", true, false)));
-        assert!(state.insert(rec("E:\\models", true, true)));
+        assert!(state.insert(rec_of(&["models"], true, false)));
+        assert!(state.insert(rec_of(&["models"], true, true)));
         assert_eq!(state.len(), 2);
     }
 
     #[test]
     fn covers_accepts_weaker_request() {
         let state = AppState::default();
-        state.insert(rec("E:\\models", true, true));
-        assert!(state.covers(Path::new("E:\\models"), true, false));
-        assert!(state.covers(Path::new("E:\\models"), true, true));
+        state.insert(rec_of(&["models"], true, true));
+        assert!(state.covers(&p(&["models"]), true, false));
+        assert!(state.covers(&p(&["models"]), true, true));
     }
 
     #[test]
     fn recursive_grant_covers_descendants() {
         let state = AppState::default();
-        state.insert(rec("E:\\models", true, true));
-        assert!(state.covers(Path::new("E:\\models\\sub\\a.glb"), false, false));
-        assert!(state.covers(Path::new("E:\\models\\a.obj"), false, false));
-        // 前缀相同但不是子目录，不能算覆盖
-        assert!(!state.covers(Path::new("E:\\models2\\a.glb"), false, false));
+        state.insert(rec_of(&["models"], true, true));
+        assert!(state.covers(&p(&["models", "sub", "a.glb"]), false, false));
+        assert!(state.covers(&p(&["models", "a.obj"]), false, false));
+        // 前缀相同但不是子目录（models2 与 models 是兄弟），不能算覆盖
+        assert!(!state.covers(&p(&["models2", "a.glb"]), false, false));
     }
 
     #[test]
     fn non_recursive_grant_does_not_cover_descendants() {
         let state = AppState::default();
-        state.insert(rec("E:\\models", true, false));
-        assert!(!state.covers(Path::new("E:\\models\\sub\\a.glb"), false, false));
-        assert!(!state.covers(Path::new("E:\\models\\a.obj"), false, false));
+        state.insert(rec_of(&["models"], true, false));
+        assert!(!state.covers(&p(&["models", "sub", "a.glb"]), false, false));
+        assert!(!state.covers(&p(&["models", "a.obj"]), false, false));
     }
 
     #[test]
     fn covers_rejects_stronger_request_and_other_kind() {
         let state = AppState::default();
-        state.insert(rec("E:\\models", true, false));
+        state.insert(rec_of(&["models"], true, false));
         // 已有授权不是递归的，无法覆盖递归请求
-        assert!(!state.covers(Path::new("E:\\models"), true, true));
+        assert!(!state.covers(&p(&["models"]), true, true));
         // 目录授权不覆盖同名文件授权
-        assert!(!state.covers(Path::new("E:\\models"), false, false));
-        assert!(!state.covers(Path::new("E:\\other"), true, false));
+        assert!(!state.covers(&p(&["models"]), false, false));
+        assert!(!state.covers(&p(&["other"]), true, false));
     }
 
     #[test]
     fn clear_drains_records() {
         let state = AppState::default();
-        state.insert(rec("E:\\a", true, true));
-        state.insert(rec("E:\\b", false, false));
+        state.insert(rec_of(&["a"], true, true));
+        state.insert(rec_of(&["b"], false, false));
         let cleared = state.clear();
         assert_eq!(cleared.len(), 2);
         assert_eq!(state.len(), 0);

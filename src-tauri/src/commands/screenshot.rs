@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::paths;
+
 /// PNG 文件头（8 字节）
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -141,7 +143,12 @@ pub fn save_blocking(target: &Path, base64: &str) -> Result<SavedImage, String> 
 /// 把前端传来的 PNG（base64）写到用户选择的路径。
 #[tauri::command]
 pub async fn save_screenshot(path: String, base64: String) -> Result<SavedImage, String> {
-    log::info!("save_screenshot 开始: {path}（base64 {} 字符）", base64.len());
+    // 日志只记末段文件名（截图常存到图片目录，完整路径会带出用户名）
+    log::info!(
+        "save_screenshot 开始: {}（base64 {} 字符）",
+        paths::log_target(Path::new(&path)),
+        base64.len()
+    );
     let target = PathBuf::from(&path);
 
     // 解码 + 写盘可能是 MB 级操作，放线程池，别占主线程
@@ -153,7 +160,11 @@ pub async fn save_screenshot(path: String, base64: String) -> Result<SavedImage,
             error
         })?;
 
-    log::info!("save_screenshot 完成: {}（{} 字节）", saved.path, saved.bytes);
+    log::info!(
+        "save_screenshot 完成: {}（{} 字节）",
+        paths::log_target(Path::new(&saved.path)),
+        saved.bytes
+    );
     Ok(saved)
 }
 

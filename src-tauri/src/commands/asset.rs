@@ -14,6 +14,7 @@ use crate::{
         ensure_dir_grantable, extension_label, is_zip_container, plan_grant, sniff_format,
         GrantError, GrantMode, GrantPlan, ModelFormat, MAX_GRANTED_PATHS, PROBE_HEAD_BYTES,
     },
+    paths::log_target,
 };
 
 /// 打开模型前的探测结果（前端 `probe_model_file` 的返回体）
@@ -143,6 +144,16 @@ struct PreparedGrant {
     size_bytes: u64,
 }
 
+/// 测试里需要对 `prepare_grant` 的失败结果断言，因此要有 Debug
+impl std::fmt::Debug for PreparedGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedGrant")
+            .field("plan", &self.plan)
+            .field("size_bytes", &self.size_bytes)
+            .finish()
+    }
+}
+
 fn prepare_grant(path: &Path, mode: GrantMode) -> Result<PreparedGrant, GrantError> {
     if !path.exists() {
         return Err(GrantError::FileNotFound(path.to_path_buf()));
@@ -192,7 +203,9 @@ fn apply_grant(app: &AppHandle, state: &AppState, prepared: &PreparedGrant) -> R
 /// 失败时返回带错误码的字符串（如 `UNSUPPORTED_FORMAT: .txt`）。
 #[tauri::command]
 pub async fn probe_model_file(path: String) -> Result<FileProbe, String> {
-    log::info!("probe_model_file 开始: {path}");
+    // 日志只记末段文件名（见 paths::log_target）：完整路径会暴露用户名与磁盘结构，
+    // 而排障需要的只是"哪个文件、什么格式、多大"。
+    log::info!("probe_model_file 开始: {}", log_target(Path::new(&path)));
     let target = PathBuf::from(&path);
 
     let probe = tauri::async_runtime::spawn_blocking(move || probe_blocking(&target))
@@ -251,7 +264,7 @@ pub async fn allow_asset_paths(
         match result {
             Err(error) => {
                 let code = error.code();
-                log::warn!("授权失败 {}: {code}", path.display());
+                log::warn!("授权失败 {}: {code}", log_target(&path));
                 report.errors.push(GrantFailure {
                     path: path.to_string_lossy().into_owned(),
                     code,
@@ -260,10 +273,11 @@ pub async fn allow_asset_paths(
             Ok(prepared_grant) => match apply_grant(&app, &state, &prepared_grant) {
                 Ok(newly_granted) => {
                     let plan = &prepared_grant.plan;
+                    // 目录名也走 log_target：整树授权得到的是父目录，同样不该带出完整路径
                     log::info!(
                         "授权成功 {}: 目录={:?} 递归={} 新增={}",
-                        path.display(),
-                        plan.dir,
+                        log_target(&path),
+                        plan.dir.as_deref().map(log_target),
                         plan.recursive,
                         newly_granted
                     );
@@ -282,7 +296,7 @@ pub async fn allow_asset_paths(
                 }
                 Err(error) => {
                     let code = error.code();
-                    log::warn!("授权落地失败 {}: {code}", path.display());
+                    log::warn!("授权落地失败 {}: {code}", log_target(&path));
                     report.errors.push(GrantFailure {
                         path: path.to_string_lossy().into_owned(),
                         code,
@@ -343,10 +357,197 @@ pub async fn revoke_asset_grants(
         };
         match result {
             Ok(()) => revoked += 1,
-            Err(error) => log::error!("撤销授权失败 {}: {error}", record.path.display()),
+            Err(error) => log::error!("撤销授权失败 {}: {error}", log_target(&record.path)),
         }
     }
 
     log::info!("revoke_asset_grants: 已撤销 {revoked}/{} 条", records.len());
     Ok(RevokeReport { revoked })
+}
+
+#[cfg(test)]
+mod tests {
+    //! 这一层是最敏感的 IPC 边界（命令直接由 WebView 调用），但此前 **0 测试**：
+    //! `asset_scope` / `app_state` 的测试只覆盖纯路径与纯状态，`exists / is_file / 组装`
+    //! 这些真正会因平台差异出错的分支没人守。
+    //!
+    //! 这里只测**不依赖 Tauri 运行时**的部分（`probe_blocking` / `prepare_grant`）；
+    //! `apply_grant` 需要 `AppHandle`，其"幂等短路"逻辑由 `app_state::covers` 的测试间接覆盖。
+
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_path(file_name: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("mv-asset-{}-{stamp}-{file_name}", std::process::id()))
+    }
+
+    /// 写一个内容自定义的临时文件，返回路径（调用方负责清理）
+    fn write_temp(file_name: &str, payload: &[u8]) -> PathBuf {
+        let path = temp_path(file_name);
+        std::fs::write(&path, payload).unwrap();
+        path
+    }
+
+    /// 测试收尾：断言失败时也要清理，否则 `%TEMP%` 会残留一堆 mv-asset-* 文件。
+    /// 用 Drop 守卫而不是在每个用例末尾手写 `remove_file`。
+    struct TempFile(PathBuf);
+
+    impl TempFile {
+        fn new(file_name: &str, payload: &[u8]) -> Self {
+            Self(write_temp(file_name, payload))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// 目录版的 Drop 守卫（`probe` 的 NOT_A_FILE 分支需要它）
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(file_name: &str) -> Self {
+            let path = temp_path(file_name);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn probe_对不存在的文件返回_file_not_found() {
+        let path = temp_path("missing.glb");
+        let error = probe_blocking(&path).unwrap_err();
+        assert!(error.code().starts_with("FILE_NOT_FOUND:"));
+    }
+
+    #[test]
+    fn probe_对目录返回_not_a_file() {
+        let dir = TempDir::new("a-directory");
+        let error = probe_blocking(dir.path()).unwrap_err();
+        assert!(error.code().starts_with("NOT_A_FILE:"));
+    }
+
+    #[test]
+    fn probe_无扩展名文件返回_unsupported_format() {
+        // 覆盖 plain_file_name 早退分支：文件存在、是文件，但没有受支持的扩展名
+        let file = TempFile::new("notes", b"hello");
+        let error = probe_blocking(file.path()).unwrap_err();
+        assert!(error.code().starts_with("UNSUPPORTED_FORMAT:"));
+    }
+
+    #[test]
+    fn probe_扩展名与魔数不符时_mismatched_为真() {
+        // 前端唯一的"格式不一致"告警信号就是这个字段。
+        // 造一个声明为 .gltf、内容却是 GLB 魔数的文件（真实世界里的改名错误）。
+        let file = TempFile::new("actually-glb.gltf", b"glTF\x02\x00\x00\x00");
+        let probe = probe_blocking(file.path()).unwrap();
+        assert_eq!(probe.format.as_deref(), Some("gltf"));
+        assert_eq!(probe.sniffed_format.as_deref(), Some("glb"));
+        assert!(probe.mismatched, "扩展名 gltf + 魔数 glb 必须标记为不一致");
+    }
+
+    #[test]
+    fn probe_扩展名与魔数一致时_mismatched_为假() {
+        let file = TempFile::new("real-glb.glb", b"glTF\x02\x00\x00\x00");
+        let probe = probe_blocking(file.path()).unwrap();
+        assert_eq!(probe.format.as_deref(), Some("glb"));
+        assert_eq!(probe.sniffed_format.as_deref(), Some("glb"));
+        assert!(!probe.mismatched);
+    }
+
+    #[test]
+    fn probe_返回文件名与字节数() {
+        let payload = b"solid test\nendsolid test\n";
+        let file = TempFile::new("cube.stl", payload);
+        let probe = probe_blocking(file.path()).unwrap();
+        // 文件名应等于路径末段（临时文件名带 pid/时间戳前缀，所以拿 path 反推期望值）
+        let expected = file
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(probe.file_name, expected);
+        assert_eq!(probe.size_bytes, payload.len() as u64);
+        assert!(probe.exists);
+    }
+
+    #[test]
+    fn prepare_grant_拒绝目录与不存在的路径() {
+        let missing = temp_path("missing.obj");
+        assert!(prepare_grant(&missing, GrantMode::File)
+            .unwrap_err()
+            .code()
+            .starts_with("FILE_NOT_FOUND:"));
+
+        let dir = TempDir::new("obj-dir");
+        assert!(prepare_grant(dir.path(), GrantMode::File)
+            .unwrap_err()
+            .code()
+            .starts_with("NOT_A_FILE:"));
+    }
+
+    #[test]
+    fn prepare_grant_普通目录可整树授权() {
+        // 回归：受保护目录清单扩展后，普通盘符/临时目录下的文件仍必须能按 parent-recursive 授权，
+        // 否则"打开模型"这条主链路会整条断掉。
+        let file = TempFile::new("robot.glb", b"glTF\x02\x00\x00\x00");
+        let prepared = prepare_grant(file.path(), GrantMode::ParentRecursive).unwrap();
+        let dir = prepared.plan.dir.expect("递归模式应给出父目录");
+        assert!(prepared.plan.recursive);
+        assert!(!is_protected_dir_for_test(&dir), "临时目录不应被视为受保护目录");
+    }
+
+    /// 与 `prepare_grant` 内部使用同一判据，避免测试自己发明一套规则
+    fn is_protected_dir_for_test(dir: &Path) -> bool {
+        ensure_dir_grantable(
+            &GrantPlan {
+                file: dir.join("x.glb"),
+                format: crate::asset_scope::AssetFormat::Model(ModelFormat::Glb),
+                dir: Some(dir.to_path_buf()),
+                recursive: true,
+            },
+            dirs::home_dir().as_deref(),
+        )
+        .is_err()
+    }
+
+    #[test]
+    fn prepare_grant_环境贴图强制退化为单文件() {
+        // HDR 永远只授权文件本身：避免为了一个贴图把整个下载目录开放出去
+        let file = TempFile::new("studio.hdr", b"#?RADIANCE\n");
+        let prepared = prepare_grant(file.path(), GrantMode::ParentRecursive).unwrap();
+        assert!(prepared.plan.dir.is_none(), "环境贴图不允许整目录授权");
+        assert!(!prepared.plan.recursive);
+    }
+
+    #[test]
+    fn prepare_grant_无扩展名返回_unsupported_format() {
+        let file = TempFile::new("noext", b"whatever");
+        assert!(prepare_grant(file.path(), GrantMode::ParentRecursive)
+            .unwrap_err()
+            .code()
+            .starts_with("UNSUPPORTED_FORMAT:"));
+    }
 }

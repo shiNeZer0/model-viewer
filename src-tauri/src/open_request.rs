@@ -45,7 +45,12 @@ pub fn first_model_path(args: &[String]) -> Option<String> {
 pub async fn startup_model_path() -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
     let path = first_model_path(&args);
-    log::info!("startup_model_path: 共 {} 个参数，待打开文件 {path:?}", args.len());
+    // 只记文件名，不记完整路径（日志会被用户贴出来排障）。参数个数足够判断"有没有带文件"。
+    log::info!(
+        "startup_model_path: 共 {} 个参数，待打开文件 {:?}",
+        args.len(),
+        path.as_deref().map(|value| crate::paths::log_target(Path::new(value)))
+    );
     path
 }
 

@@ -124,7 +124,8 @@ pub fn store_blocking(source: &Path, target_dir: &Path) -> Result<StoredEnvironm
 /// 把用户选择的 HDR/EXR 复制进应用数据目录，返回副本路径。
 #[tauri::command]
 pub async fn store_environment_map(path: String) -> Result<StoredEnvironment, String> {
-    log::info!("store_environment_map 开始: {path}");
+    // 日志只记末段文件名：HDR 常在下载目录，完整路径会带出用户名与磁盘结构
+    log::info!("store_environment_map 开始: {}", paths::log_target(Path::new(&path)));
     let source = PathBuf::from(&path);
     let target_dir = paths::environment_dir()?;
 
