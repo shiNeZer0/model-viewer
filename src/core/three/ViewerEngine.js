@@ -11,15 +11,10 @@ import {
   DirectionalLight,
   EquirectangularReflectionMapping,
   HemisphereLight,
-  PerspectiveCamera,
-  Scene,
   Sphere,
   Vector2,
   Vector3,
-  WebGLRenderer,
 } from 'three'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js'
 
 import { resolveExportRatio } from '../screenshot.js'
 import { BoundingBoxOverlay } from './boundingBox.js'
@@ -34,6 +29,9 @@ import {
   normalizePose,
 } from './cameraTween.js'
 import { disposeObject3D } from './disposal.js'
+import { createRenderPipeline } from './enginePipeline.js'
+import { bindActivityEvents, unbindActivityEvents } from './engineEvents.js'
+import { createEngineLoop, disposeEngineLoop } from './engineLoop.js'
 import {
   EnvironmentManager,
   environmentTextureName,
@@ -42,7 +40,7 @@ import {
   shouldApplyLoadedTexture,
 } from './environment.js'
 import { buildHierarchy } from './hierarchy.js'
-import { DEFAULT_IDLE_MS, createIdlePolicy, hasContinuousWork } from './idlePolicy.js'
+import { DEFAULT_IDLE_MS, hasContinuousWork } from './idlePolicy.js'
 import {
   LightingRig,
   createDefaultLightingState,
@@ -59,8 +57,6 @@ import {
   resolvePostFxSamples,
 } from './perfMode.js'
 import { PostFx, normalizePostFxSettings } from './postfx.js'
-import { createRenderLoop } from './renderLoop.js'
-import { createResizeScheduler } from './resizeScheduler.js'
 import { DEFAULT_SHADE_MODE, ShadeController, hidesSolid } from './shadeModes.js'
 import {
   DEFAULT_BACKGROUND_COLOR,
@@ -163,80 +159,20 @@ export class ViewerEngine {
       idleMs: options.idleMs ?? DEFAULT_IDLE_MS,
     }
 
-    this.renderer = new WebGLRenderer({
-      // antialias 是构造参数、运行时改不了，所以低性能模式必须在建引擎时就已知
-      antialias: resolveAntialias({ lowPerformance: this.lowPerformance }),
-      // 透明背景模式需要 canvas 带 alpha
-      alpha: true,
-      powerPreference: 'high-performance',
-    })
-    this.canvas = this.renderer.domElement
-    this.canvas.classList.add('mv-canvas')
-
     /*
-     * 阴影：`shadowMap.enabled` 在建渲染器时就定下（它是 program cache key 的一部分，
-     * 运行时切换会让所有材质重编译），因此常开，实际是否投影由光源的 castShadow 决定。
+     * WebGL 管线（渲染器 / 场景 / 相机 / 控制器 / CSS2D 覆盖层 / 后处理）整体装配见
+     * enginePipeline.js —— 这里只留一行，构造函数才不至于被两百行接线淹没。
      *
-     * `autoUpdate = false` 是关键：默认行为是**每帧**重渲一遍 shadow map，对几十万面的
-     * 模型是笔固定开销；而查看器里只有相机在动，影子并不会变。改成只在内容真的变化时
-     * 置一次 `needsUpdate`（见 markShadowDirty 与 renderFrame）。
+     * 注意 antialias 与 postFx.samples 都是**构造期定死、运行时改不了**的参数，
+     * 因此必须在读 display 之前就把 lowPerformance 定下来（上面已经定了）。
      */
-    this.renderer.shadowMap.enabled = true
-    this.renderer.shadowMap.autoUpdate = false
-    /** 下一帧需要重渲阴影贴图 */
-    this.shadowNeedsUpdate = false
-
-    /*
-     * 统计口径：关掉 three 的自动重置，改为**每帧渲染前手动重置一次**。
-     *
-     * 为什么必须这么做：`info.autoReset` 默认 true，而 three 在每次 `renderer.render()`
-     * **开始时**就重置计数。后处理路径一帧要调很多次 render（RenderPass + 每个通道的
-     * FullScreenQuad + OutputPass），于是 info 里留下的是**最后那个全屏 pass** 的数字 ——
-     * 快照里出现 `三角面=1｜drawCall=1` 就是这么来的（一个全屏三角形正好是 1 面 1 次）。
-     * 那不是模型的开销，把它当基准数据会得出完全错误的结论。
-     *
-     * 改成 false 后，`renderFrame()` 在整帧开始处置零，读数即为整帧累计值。
-     */
-    this.renderer.info.autoReset = false
-
-    this.scene = new Scene()
-    this.camera = new PerspectiveCamera(50, 1, 0.01, 1000)
-    this.camera.position.set(3, 2.2, 3.4)
-
-    this.controls = new OrbitControls(this.camera, this.canvas)
-    this.controls.enableDamping = true
-    this.controls.dampingFactor = 0.08
-    this.controls.screenSpacePanning = true
-    this.controls.autoRotateSpeed = 2
-    // 相机被程序化改动（视图预设/适配）也要唤醒渲染循环
-    this.controls.addEventListener('change', () => this.noteActivity())
-    // 用户一上手就打断相机补间：否则补间会与鼠标拖动抢控制权，表现为"拖动被拽回去"
-    this.controls.addEventListener('start', () => this.cancelCameraTween())
+    createRenderPipeline(this)
 
     // M3：三点光源装置接管照明（主光/补光/轮廓光 + 半球环境光）；
     // 环境贴图由 EnvironmentManager 生成（程序化渐变 / RoomEnvironment / 导入的 HDR）
     this.lightingRig = new LightingRig(this.scene)
     this.environment = new EnvironmentManager(this.renderer, this.scene)
     this.lightingState = createDefaultLightingState()
-
-    container.appendChild(this.canvas)
-
-    // CSS2D 覆盖层：坐标轴标签（M2 的边界框尺寸标注复用同一层）
-    this.cssRenderer = new CSS2DRenderer()
-    const cssElement = this.cssRenderer.domElement
-    cssElement.style.position = 'absolute'
-    cssElement.style.top = '0'
-    cssElement.style.left = '0'
-    cssElement.style.pointerEvents = 'none'
-    container.appendChild(cssElement)
-
-    this.postFx = new PostFx(this.renderer, this.scene, this.camera, {
-      samples: resolvePostFxSamples({ lowPerformance: this.lowPerformance }),
-      toneMapping: this.display.toneMapping,
-      exposure: this.display.exposure,
-      saturation: this.display.saturation,
-      enabled: this.display.postFxEnabled,
-    })
 
     this.stage = new Stage(this.scene)
     this.stage.setBackground({
@@ -268,63 +204,11 @@ export class ViewerEngine {
      */
     this.lightingRig.setShadowEnabled(this.display.showShadow)
 
-    this.idle = createIdlePolicy({ idleMs: this.display.idleMs })
+    // 渲染循环 / 空闲策略 / FPS 基准 / 尺寸观察见 engineLoop.js
+    createEngineLoop(this)
 
-    // 循环用「闭包 + 不可变句柄」实现（见 renderLoop.js）：
-    // 不依赖 this 绑定时机，也不会因回调抛错而留下僵尸句柄。
-    this.loop = createRenderLoop({
-      requestFrame: (callback) => requestAnimationFrame(callback),
-      cancelFrame: (handle) => cancelAnimationFrame(handle),
-      onFrame: () => this.onFrame(),
-    })
-
-    this.fpsSampleStart = performance.now()
-    this.fpsFrameCount = 0
-
-    /** 最近一次真正应用过的「尺寸@像素比」，用于短路重复上报 */
-    this.lastResizeKey = null
-    /**
-     * 是否处于「被隐藏」状态（keep-alive deactivate，例如跳到设置页）。
-     * 此时画布被移出文档、尺寸报成 0，必须忽略尺寸变化 —— 否则会把 render target
-     * 缩到 1×1，返回时再放大一次，白重建两遍 GPU 资源。
-     */
-    this.suspended = false
-
-    /*
-     * 全屏切换改变的是容器尺寸而非 window，只看 window.resize 会导致画布不铺满。
-     *
-     * 去抖不是锦上添花：拖窗口边框时 ResizeObserver 会连续触发，每个事件都会走到
-     * postFx.setSize，而 EffectComposer 的 render target 一旦尺寸变化就会 dispose 并
-     * 重新分配 GPU 纹理（4K + 4×MSAA 下这一下很贵）。交给 resizeScheduler 合并成
-     * 「每帧最多一次」，拖动过程按最终尺寸重建，不再逐事件重建。
-     */
-    this.resizeScheduler = createResizeScheduler({
-      requestFrame: (callback) => requestAnimationFrame(callback),
-      cancelFrame: (handle) => cancelAnimationFrame(handle),
-      onResize: () => this.handleResize(),
-    })
-    this.resizeObserver = new ResizeObserver(() => {
-      // 隐藏期间画布尺寸为 0，据此重算只会白重建一遍 GPU 资源
-      if (this.suspended) return
-      this.resizeScheduler.schedule()
-    })
-    this.resizeObserver.observe(container)
-    this.handleResize()
-
-    this.contextLostHandler = (event) => {
-      // 阻止默认行为才能拿到「可恢复」的上下文
-      event.preventDefault()
-      console.error('[ViewerEngine] WebGL 上下文丢失')
-      this.onContextLost?.()
-    }
-    this.canvas.addEventListener('webglcontextlost', this.contextLostHandler, false)
-
-    // 任何用户输入都唤醒渲染循环（空闲时 rAF 已被停掉）
-    this.activityEvents = ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown']
-    this.activityHandler = () => this.noteActivity()
-    for (const eventName of this.activityEvents) {
-      this.canvas.addEventListener(eventName, this.activityHandler, { passive: true })
-    }
+    // 画布事件（上下文丢失 / 用户输入唤醒）见 engineEvents.js
+    bindActivityEvents(this)
 
     this.noteActivity()
   }
@@ -1460,13 +1344,10 @@ export class ViewerEngine {
     this.stop()
     // 直接 cancel 而不是 cancelCameraTween()：后者会 noteActivity 重新排帧，在销毁路径上是错的
     this.cameraTween.cancel()
-    this.resizeObserver.disconnect()
-    // 待处理的 resize 帧要撤掉：回调里会访问已释放的 renderer
-    this.resizeScheduler.cancel()
-    this.canvas.removeEventListener('webglcontextlost', this.contextLostHandler)
-    for (const eventName of this.activityEvents) {
-      this.canvas.removeEventListener(eventName, this.activityHandler)
-    }
+    // 尺寸观察与待处理帧统一在 engineLoop.js 里撤除（必须在 renderer.dispose() 之前）
+    disposeEngineLoop(this)
+    // 画布事件统一在 engineEvents.js 里摘除（绑定与解绑必须成对，见该文件注释）
+    unbindActivityEvents(this)
     this.controls.dispose()
 
     if (this.shadeController) {

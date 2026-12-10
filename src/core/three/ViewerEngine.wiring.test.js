@@ -12,11 +12,27 @@
  * 这里用源码扫描把这类漏接变成**可断言的失败**：不需要 WebGL，也能在纯 Node 下跑。
  */
 
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-const ENGINE_SOURCE = readFileSync(fileURLToPath(new URL('./ViewerEngine.js', import.meta.url)), 'utf8')
+/*
+ * 扫描范围必须覆盖**整个引擎模块组**，不能只扫 ViewerEngine.js。
+ *
+ * 引擎已按职责拆出 enginePipeline.js（GL 管线装配）与 engineEvents.js（DOM 事件绑定），
+ * 回调的消费点会落在这些文件里。若守卫只看主文件，拆分后它就会漏报：
+ * 拆分时实测发生过一次 —— `onContextLost?.()` 搬进 engineEvents.js 后，
+ * 用 `this.onXxx?.(` 的正则在主文件里就找不到了，回调等于"消费方凭空消失"。
+ */
+const ENGINE_MODULES = [
+  'ViewerEngine.js',
+  'enginePipeline.js',
+  'engineEvents.js',
+  'engineLoop.js',
+]
+const ENGINE_SOURCE = ENGINE_MODULES.map((name) =>
+  readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), 'utf8'),
+).join('\n')
 const CANVAS_SOURCE = readFileSync(
   fileURLToPath(new URL('../../components/viewer/ModelCanvas.vue', import.meta.url)),
   'utf8',
@@ -25,7 +41,8 @@ const CANVAS_SOURCE = readFileSync(
 /** 引擎里所有「可选链调用的 onXxx 回调」名字（消费方） */
 function collectConsumedCallbacks(source) {
   const names = new Set()
-  for (const match of source.matchAll(/this\.(on[A-Z]\w*)\?\.\(/g)) names.add(match[1])
+  // 主文件里写 `this.onXxx?.()`，拆出去的子模块写 `engine.onXxx?.()`，两种都要认
+  for (const match of source.matchAll(/(?:this|engine)\.(on[A-Z]\w*)\?\.\(/g)) names.add(match[1])
   return [...names]
 }
 
@@ -44,6 +61,19 @@ function collectCanvasCallbacks(source) {
 }
 
 describe('ViewerEngine 回调接线', () => {
+  it('扫描范围覆盖了引擎的全部模块（防止拆分后新模块漏进守卫）', () => {
+    // 列出 src/core/three 下所有以 engine 开头或叫 ViewerEngine 的 .js（排除测试自身），
+    // 任何一个不在 ENGINE_MODULES 里就失败 —— 否则新拆出的模块里的 onXxx 消费点会被静默漏掉。
+    const dir = fileURLToPath(new URL('.', import.meta.url))
+    const engineFiles = readdirSync(dir).filter(
+      (name) =>
+        name.endsWith('.js') &&
+        !name.includes('.test.') &&
+        (name === 'ViewerEngine.js' || name.startsWith('engine')),
+    )
+    expect(engineFiles.filter((name) => !ENGINE_MODULES.includes(name))).toEqual([])
+  })
+
   it('源码里确实存在可选链回调（守卫本身不能空转）', () => {
     const consumed = collectConsumedCallbacks(ENGINE_SOURCE)
     expect(consumed.length).toBeGreaterThan(0)
