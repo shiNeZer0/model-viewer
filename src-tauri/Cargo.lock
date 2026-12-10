@@ -4396,7 +4396,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-sql"
 version = "2.4.0"
-source = "git+https://github.com/tuyu79/plugins-workspace.git?branch=v2-sql-default#dac7e6fcd941e564ad46d5a23e3105a9d77f2c34"
+source = "git+https://github.com/tuyu79/plugins-workspace.git?rev=dac7e6fcd941e564ad46d5a23e3105a9d77f2c34#dac7e6fcd941e564ad46d5a23e3105a9d77f2c34"
 dependencies = [
  "futures-core",
  "indexmap 2.14.2",

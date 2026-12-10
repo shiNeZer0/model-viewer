@@ -1,8 +1,8 @@
 [package]
 name = "model-viewer"
 version = "1.0.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "三维模型查看器（Tauri 2 + Vue 3 + Three.js）"
+authors = ["shinezer0"]
 license = ""
 repository = ""
 edition = "2021"
@@ -23,9 +23,41 @@ serde = { version = "1.0", features = ["derive"] }
 dirs = "5"
 log = "0.4"
 # protocol-asset：启用 asset 协议，模型文件经 scope 授权后由 WebView 直接流式读取（避免 base64 IPC）
-tauri = { version = "2.10.3", features = ["devtools", "protocol-asset"] }
+#
+# 刻意**不启用** `devtools` feature —— 这是发布版不带检查器的唯一保证：
+# - wry 在 debug 构建里本来就默认开 devtools（`#[cfg(debug_assertions)] devtools: true`），
+#   所以 `pnpm tauri dev` 照旧能开检查器，开发体验不变；
+# - 反过来，只要 Cargo.toml 里没有这个 feature，release 构建就**根本不会编译**
+#   `with_devtools(...)` 那段代码，`tauri.conf.json` 里写什么都影响不到发布版。
+# - 一旦有人重新把这个 feature 加回来，`tauri.conf.json` 的 `windows[].devtools` 就会重新
+#   在发布版生效，而它的取值是 `unwrap_or(true)`（不写=开）。所以**加回 feature 时必须同时
+#   把 `devtools` 改成 `false`**，否则任何人按 F12 就能在控制台直接 invoke 后端命令（含 SQL 写入）。
+tauri = { version = "2.10.3", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-log = "2"
 # 单实例：双击关联文件时 Windows 会再起一个进程，必须把它拦下转交给已运行的窗口
 tauri-plugin-single-instance = "2"
-tauri-plugin-sql = { git = "https://github.com/tuyu79/plugins-workspace.git", branch = "v2-sql-default", package = "tauri-plugin-sql", features = ["sqlite"] }
+# 为什么用 git fork 而不用 crates.io 官方包：官方版没有 sqlite 的 `default` 能力（社区 fork 才有），
+# 详见设计文档 §30。
+#
+# **必须用 `rev` 而不是 `branch`**：branch 会随上游漂移，一旦本机 Cargo.lock 被重建
+# （cargo update、删锁文件、换机器），就可能拉到未经测试的提交。而该 fork 的
+# `expand_tilde()` 里有 `env::var("HOME").expect(...)`，在 Windows（默认只有 USERPROFILE）
+# 会直接 panic —— paths.rs 有专门的回归测试防这个坑。锁死 rev 后行为完全可复现。
+tauri-plugin-sql = { git = "https://github.com/tuyu79/plugins-workspace.git", rev = "dac7e6fcd941e564ad46d5a23e3105a9d77f2c34", package = "tauri-plugin-sql", features = ["sqlite"] }
+
+# release 编译优化：体积优先，但带来可观的启动/运行收益。
+#
+# 没配之前用的是 cargo 默认（opt-level=3、codegen-units=16、不 strip、panic=unwind），
+# 打包出的 exe 有 25 MB 以上，其中包含大量调试符号。
+# - lto = true：跨 crate 内联与死代码消除，Tauri 这种重依赖树收益明显
+# - codegen-units = 1：配合 LTO 进一步减少冗余代码（代价是编译变慢）
+# - strip = true：去掉符号表。**注意**：崩溃时拿不到有意义的 Rust backtrace，
+#   但本项目 panic 面很小（`expect` 只在启动阶段），且发布包本来就不带调试信息
+# - panic = "abort"：不生成 unwind 表，体积再降一截
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+opt-level = "s"
