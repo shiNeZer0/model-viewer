@@ -95,8 +95,21 @@
       />
     </div>
 
-    <!-- 悬浮侧栏：可折叠 -->
-    <aside class="viewer__aside" :class="{ 'is-collapsed': asideCollapsed }">
+    <!--
+      悬浮侧栏：可折叠。
+
+      `inert` 与 `.is-collapsed` 必须成对出现：收起样式只做了 translateX + opacity + pointer-events，
+      **挡不住键盘**。默认就是收起状态，不加 inert 的话首屏按 Tab 会直接跳进一个完全看不见的面板
+      （里面有 60 多个可聚焦控件），焦点像是凭空消失了。
+      `inert` 同时屏蔽焦点与辅助技术，是这里最贴切的语义。
+    -->
+    <aside
+      id="viewer-aside"
+      class="viewer__aside"
+      :class="{ 'is-collapsed': asideCollapsed }"
+      :inert="asideCollapsed || undefined"
+      :aria-hidden="asideCollapsed ? 'true' : undefined"
+    >
       <el-tabs v-model="activeTab" class="viewer__tabs">
         <el-tab-pane label="模型信息" name="info">
           <ModelInfoPanel :retrying="retryingMissing" @retry-missing="onRetryMissing" />
@@ -132,6 +145,9 @@
       :class="{ 'is-collapsed': asideCollapsed }"
       type="button"
       :title="asideCollapsed ? '展开面板' : '收起面板'"
+      :aria-label="asideCollapsed ? '展开面板' : '收起面板'"
+      :aria-expanded="asideCollapsed ? 'false' : 'true'"
+      aria-controls="viewer-aside"
       @click="asideCollapsed = !asideCollapsed"
     >
       {{ asideCollapsed ? '‹' : '›' }}
@@ -175,6 +191,7 @@ import { useRecentStore } from '../stores/recentStore.js'
 import { useSettingsStore } from '../stores/settingsStore.js'
 import { formatCount } from '../utils/format.js'
 import { describeError } from '../utils/error-messages.js'
+import { logFrontend } from '../utils/logger.js'
 import { formatPerfSnapshot } from '../utils/perf-snapshot.js'
 
 /*
@@ -510,13 +527,22 @@ async function onCopyPerfSnapshot() {
 function onEngineReady(engine) {
   engineRef.value = engine
   rendererInfo.value = engine.getRendererInfo()
-  // 关联文件启动与二次打开都依赖引擎已就绪，因此挂在这里而不是 onMounted
-  void consumeStartupOpen()
-  // 已保存的导入环境贴图要重新授权，否则启动后会静默退回程序化环境
-  void restoreImportedEnvironment()
-  void subscribeOpenRequest((path) => openPath(path, { source: 'startup' })).then((unlisten) => {
-    unlistenOpenRequest = unlisten
+  // 关联文件启动与二次打开都依赖引擎已就绪，因此挂在这里而不是 onMounted。
+  // 三处都是浮动 Promise：失败必须留证据，否则用户只看到"双击没反应"。
+  void consumeStartupOpen().catch((error) => {
+    logFrontend('error', 'viewer', '启动参数携带的模型打开失败', error)
   })
+  // 已保存的导入环境贴图要重新授权，否则启动后会静默退回程序化环境
+  void restoreImportedEnvironment().catch((error) => {
+    logFrontend('warn', 'viewer', '恢复导入的环境贴图失败，已退回程序化环境', error)
+  })
+  void subscribeOpenRequest((path) => openPath(path, { source: 'startup' }))
+    .then((unlisten) => {
+      unlistenOpenRequest = unlisten
+    })
+    .catch((error) => {
+      logFrontend('error', 'viewer', '订阅二次打开请求失败（双击关联文件将无法转交）', error)
+    })
 }
 
 function onFps(value) {

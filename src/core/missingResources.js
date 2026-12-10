@@ -71,7 +71,7 @@ export function describeRetryOutcome({ granted, code, detail, remaining } = {}) 
 export function describeGrantRefusal(code, detail) {
   switch (code) {
     case 'GRANT_REFUSED_PROTECTED_DIR':
-      return '该模型位于受保护目录（磁盘根目录或用户主目录），出于安全考虑不能整树授权。请把模型连同贴图移到子目录后再打开'
+      return '该模型位于受保护目录（磁盘根目录、用户主目录及其「桌面 / 文档 / 下载」等子目录、系统目录），出于安全考虑不能整树授权。请把模型连同贴图移到子目录（例如 文档\\models\\）后再打开'
     case 'GRANT_LIMIT_EXCEEDED':
       return '已授权路径数量达到上限，请到设置页撤销部分授权后再重试'
     case 'FILE_NOT_FOUND':

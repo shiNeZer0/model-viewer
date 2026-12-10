@@ -6,22 +6,42 @@
         纯图标反而比原来的纯文字更省空间（"长模型名挤掉操作按钮"那条教训在这里同样适用）。
       -->
       <el-tooltip content="显示全部节点" placement="bottom">
-        <el-button size="small" :disabled="!nodes.length" @click="emit('show-all')">
+        <el-button
+          size="small"
+          aria-label="显示全部节点"
+          :disabled="!nodes.length"
+          @click="emit('show-all')"
+        >
           <el-icon><IconVisibility /></el-icon>
         </el-button>
       </el-tooltip>
       <el-tooltip content="隐藏全部节点" placement="bottom">
-        <el-button size="small" :disabled="!nodes.length" @click="emit('hide-all')">
+        <el-button
+          size="small"
+          aria-label="隐藏全部节点"
+          :disabled="!nodes.length"
+          @click="emit('hide-all')"
+        >
           <el-icon><IconVisibilityOff /></el-icon>
         </el-button>
       </el-tooltip>
       <el-tooltip content="恢复模型自带的显示状态" placement="bottom">
-        <el-button size="small" :disabled="!nodes.length" @click="emit('reset-visibility')">
+        <el-button
+          size="small"
+          aria-label="恢复模型自带的显示状态"
+          :disabled="!nodes.length"
+          @click="emit('reset-visibility')"
+        >
           <el-icon><IconRestartAlt /></el-icon>
         </el-button>
       </el-tooltip>
       <el-tooltip content="清除选中高亮（也可以再次点击已选中的节点）" placement="bottom">
-        <el-button size="small" :disabled="!selectedId" @click="clearSelection">
+        <el-button
+          size="small"
+          aria-label="清除选中高亮"
+          :disabled="!selectedId"
+          @click="clearSelection"
+        >
           <el-icon><IconDeselect /></el-icon>
         </el-button>
       </el-tooltip>
@@ -67,7 +87,12 @@
           </span>
           <span class="tree-node__actions">
             <el-tooltip content="聚焦到该节点" placement="left">
-              <el-button size="small" text @click.stop="emit('focus', data.id)">
+              <el-button
+                size="small"
+                text
+                aria-label="聚焦到该节点"
+                @click.stop="emit('focus', data.id)"
+              >
                 <el-icon><IconCenterFocusStrong /></el-icon>
               </el-button>
             </el-tooltip>
@@ -85,6 +110,7 @@
                 size="small"
                 text
                 :type="data.visible ? 'default' : 'info'"
+                :aria-label="data.visible ? '隐藏该节点' : '显示该节点'"
                 @click.stop="emit('toggle-visibility', data.id, !data.visible)"
               >
                 <el-icon>

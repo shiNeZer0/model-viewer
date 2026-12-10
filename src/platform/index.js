@@ -27,12 +27,13 @@ function loadWebBackend() {
   return webBackendPromise
 }
 
-/** 后端拒绝整树授权的错误码（磁盘根目录 / 用户主目录） */
+/** 后端拒绝整树授权的错误码（盘根 / 共享根 / 主目录及其敏感子目录 / 系统目录） */
 const PROTECTED_DIR_CODE = 'GRANT_REFUSED_PROTECTED_DIR'
 
 const PROTECTED_DIR_WARNING =
-  '该文件位于受保护目录（磁盘根目录或用户主目录），已自动改为仅授权该文件；' +
-  '若模型依赖同目录的贴图或 .mtl，可能加载不完整。'
+  '该文件位于受保护目录（磁盘根目录、用户主目录及其「桌面 / 文档 / 下载」等子目录、系统目录），' +
+  '已自动改为仅授权该文件；若模型依赖同目录的贴图或 .mtl，可能加载不完整。' +
+  '把这些文件放进一个子目录（例如 文档\\models\\）再打开即可整目录授权。'
 
 /**
  * 桌面端：路径 → 授权 → ModelSource。
@@ -185,7 +186,7 @@ export async function revokeGrants() {
  * **只补权限、不动当前模型** —— 补完由调用方重新加载，避免这里顺带把模型切掉。
  *
  * 不新增 Rust 命令：`allow_asset_paths` 本身就支持 `parent-recursive`，
- * 它就是"把父目录整棵树授权"这件��。这里只负责把"失败"翻译成带 code 的结果，
+ * 它就是"把父目录整棵树授权"这件事。这里只负责把"失败"翻译成带 code 的结果，
  * 让上层能区分"被拒"与"成功但还缺资源"。
  *
  * @param {string} filePath 模型自身路径

@@ -11,7 +11,7 @@ const ERROR_TEMPLATES = {
   NOT_A_FILE: (detail) => `该路径不是文件：${detail}`,
   PERMISSION_DENIED: (detail) => `没有读取权限：${detail}`,
   GRANT_REFUSED_PROTECTED_DIR: (detail) =>
-    `出于安全考虑，拒绝对该目录整树授权（磁盘根目录或用户主目录）：${detail}`,
+    `出于安全考虑，拒绝对该目录整树授权（磁盘根目录、用户主目录及其敏感子目录、系统目录）：${detail}`,
   GRANT_LIMIT_EXCEEDED: (detail) =>
     `已授权路径数量达到上限（${detail}），请在设置页撤销部分授权后重试`,
   INVALID_GRANT_MODE: (detail) => `授权模式非法：${detail}`,

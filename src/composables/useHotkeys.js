@@ -17,7 +17,7 @@ export function isTypingTarget(target) {
 /**
  * 从事件里解析出要执行的处理器。
  * @param {Record<string, Function>} handlers 形如 { f: fn, '1': fn }
- * @param {{key: string, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean, target?: object}} event
+ * @param {{key: string, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean, repeat?: boolean, isComposing?: boolean, target?: object}} event
  * @returns {Function|null}
  */
 export function resolveHotkey(handlers, event) {
@@ -25,6 +25,10 @@ export function resolveHotkey(handlers, event) {
   // 带修饰键的组合留给系统/浏览器，避免抢占 Ctrl+F 这类原生快捷键
   if (event.ctrlKey || event.metaKey || event.altKey) return null
   if (isTypingTarget(event.target)) return null
+  // 长按会连续触发：`S`（截图）长按会连开多个另存为对话框，必须只认第一次按下
+  if (event.repeat) return null
+  // 中文输入法组字过程中按 `f`/`r`/`1`~`7` 会被误当成快捷键
+  if (event.isComposing) return null
 
   const key = event.key
   return handlers[key] ?? handlers[key.toLowerCase()] ?? null

@@ -48,4 +48,18 @@ describe('resolveHotkey', () => {
     const fit = vi.fn()
     expect(resolveHotkey({ f: fit }, keyEvent('f', { target: { tagName: 'INPUT' } }))).toBe(null)
   })
+
+  it('长按的重复事件不触发（S 截图长按会连开多个另存为对话框）', () => {
+    const shot = vi.fn()
+    expect(resolveHotkey({ s: shot }, keyEvent('s', { repeat: true }))).toBe(null)
+    // 首次按下（repeat 缺省/false）仍然要触发
+    expect(resolveHotkey({ s: shot }, keyEvent('s'))).toBe(shot)
+    expect(resolveHotkey({ s: shot }, keyEvent('s', { repeat: false }))).toBe(shot)
+  })
+
+  it('输入法组字过程中不触发（中文输入时按 f/r/数字会被误判）', () => {
+    const fit = vi.fn()
+    expect(resolveHotkey({ f: fit }, keyEvent('f', { isComposing: true }))).toBe(null)
+    expect(resolveHotkey({ f: fit }, keyEvent('f', { isComposing: false }))).toBe(fit)
+  })
 })

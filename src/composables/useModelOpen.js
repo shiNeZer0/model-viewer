@@ -26,6 +26,7 @@ import { useDisplayStore } from '../stores/displayStore.js'
 import { useModelStore } from '../stores/modelStore.js'
 import { useRecentStore } from '../stores/recentStore.js'
 import { useSettingsStore } from '../stores/settingsStore.js'
+import { logFrontend } from '../utils/logger.js'
 
 /**
  * @param {import('vue').ShallowRef} engineRef useViewerEngine() 返回的引擎引用
@@ -60,8 +61,8 @@ export function useModelOpen(engineRef) {
       // 写成功后再刷新列表：新记录立刻出现、被重开的条目移到最前
       await recent.refresh()
     } catch (error) {
-      // 最近文件只是便利功能，写失败不能影响查看模型
-      console.warn('[useModelOpen] 写入最近文件失败', error)
+      // 最近文件只是便利功能，写失败不能影响查看模型；但要留下痕迹便于排查
+      logFrontend('warn', 'useModelOpen', '写入最近文件失败', error)
     }
   }
 
@@ -246,7 +247,8 @@ export function useModelOpen(engineRef) {
         await openFromSources(handle)
       })
     } catch (error) {
-      console.warn('[useModelOpen] 订阅拖放事件失败', error)
+      // 拖放订阅失败会让"拖文件进窗口"整个失效，且用户看不到任何提示 —— 必须留痕
+      logFrontend('error', 'useModelOpen', '订阅拖放事件失败（拖入文件将无反应）', error)
       return () => {}
     }
   }

@@ -16,6 +16,17 @@
         :title="`部分设置读写失败：${loadError}`"
       />
 
+      <!-- 各 store 的持久化失败（此前只有光照面板会显示，其余 5 个静默） -->
+      <el-alert
+        v-for="message in storeLoadErrors"
+        :key="message"
+        class="settings__alert"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="`设置读写失败 —— ${message}`"
+      />
+
       <el-alert
         v-if="!isTauri"
         class="settings__alert"
@@ -188,8 +199,8 @@
             动画片段选择与播放控制；空闲停渲染；明暗主题；最近文件与按路径重开；
             模型轴向覆盖；截图导出（1×/2×/3×）；导入 HDR / EXR 环境贴图；文件关联与单实例
           </el-descriptions-item>
-          <el-descriptions-item label="计划中">
-            应用打包与性能回归（安装包已可产出，十万级三角面的帧率基准待补）
+          <el-descriptions-item label="已完成">
+            应用打包与性能回归（NSIS 安装包已产出且完成装包验收；性能基准 10 万面 81 fps / 40 万面 74.7 fps）
           </el-descriptions-item>
         </el-descriptions>
       </el-card>
@@ -204,7 +215,10 @@ import { useRouter } from 'vue-router'
 
 import { THEME_MODES } from '../core/theme.js'
 import { capabilities, isTauri, listGrants, revokeGrants } from '../platform/index.js'
+import { useAnimationStore } from '../stores/animationStore.js'
 import { useDisplayStore } from '../stores/displayStore.js'
+import { usePostFxStore } from '../stores/postfxStore.js'
+import { useRecentStore } from '../stores/recentStore.js'
 import { useSettingsStore } from '../stores/settingsStore.js'
 import { useThemeStore } from '../stores/themeStore.js'
 import { describeError } from '../utils/error-messages.js'
@@ -214,6 +228,10 @@ const router = useRouter()
 const display = useDisplayStore()
 const settings = useSettingsStore()
 const theme = useThemeStore()
+// 只为读取它们的 loadError（见下方 storeLoadErrors 的说明）
+const animation = useAnimationStore()
+const postfx = usePostFxStore()
+const recent = useRecentStore()
 
 /**
  * 应用版本：由 vite 在构建期从 package.json 注入（见 vite.config.js 的 define）。
@@ -225,6 +243,26 @@ const appVersion = __APP_VERSION__
 const grants = ref([])
 const busy = ref(false)
 const loadError = ref('')
+
+/*
+ * 各 store 自己会捕获读写异常并写进 loadError，但此前**只有光照面板**把它显示出来
+ * （LightingPanel.vue 顶部那条 alert），settings/display/animation/postfx/recent/theme
+ * 的失败对用户完全静默 —— 表现为"改了设置、重启后没生效"，用户无从判断是没保存还是保存失败。
+ *
+ * 这里做一次汇总：只列出非空的那些，去重后一次说完。放在设置页是因为
+ * 持久化问题天然属于"设置"范畴，而且用户排查时会先来这里。
+ */
+const storeLoadErrors = computed(() => {
+  const sources = [
+    { name: '界面设置', error: settings.loadError },
+    { name: '显示设置', error: display.loadError },
+    { name: '动画设置', error: animation.loadError },
+    { name: '后处理设置', error: postfx.loadError },
+    { name: '最近文件', error: recent.loadError },
+    { name: '主题', error: theme.loadError },
+  ]
+  return [...new Set(sources.filter((item) => item.error).map((item) => `${item.name}：${item.error}`))]
+})
 
 /** 空闲停渲染在界面上用「秒」，存储用毫秒 */
 const idleSeconds = computed(() => Math.round((display.idleMs ?? 0) / 1000))

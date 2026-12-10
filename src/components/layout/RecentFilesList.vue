@@ -38,6 +38,7 @@
             class="recent-files__remove"
             text
             size="small"
+            aria-label="从列表移除该记录"
             @click="emit('remove', entry.path)"
           >
             <el-icon><IconClose /></el-icon>

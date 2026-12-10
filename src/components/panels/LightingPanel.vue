@@ -207,18 +207,25 @@
               size="small"
               text
               :type="String(lighting.activeThemeId) === String(row.id) ? 'primary' : ''"
+              aria-label="应用该主题"
               @click="onApplyTheme(row.id)"
             >
               <el-icon><IconCheck /></el-icon>
             </el-button>
           </el-tooltip>
           <el-tooltip content="重命名" placement="top">
-            <el-button size="small" text @click="onRenameTheme(row)">
+            <el-button size="small" text aria-label="重命名主题" @click="onRenameTheme(row)">
               <el-icon><IconEdit /></el-icon>
             </el-button>
           </el-tooltip>
           <el-tooltip content="删除" placement="top">
-            <el-button size="small" text type="danger" @click="onRemoveTheme(row)">
+            <el-button
+              size="small"
+              text
+              type="danger"
+              aria-label="删除主题"
+              @click="onRemoveTheme(row)"
+            >
               <el-icon><IconDelete /></el-icon>
             </el-button>
           </el-tooltip>
