@@ -1372,6 +1372,29 @@ threejs-reference/
 【验证结论】`cargo test` 65、`pnpm test` **595/595**（51 文件）、`diagnose-sfc` 15/15 全绿；`git diff` 仅 `PROJECT_MEMORY.md`，**代码零改动**；临时探针与 `main.js` 改动全部清除。
 
 【已向用户提问、尚未回答】是否先提交记忆更新，还是先手动试 HDR 导入与截图导出这两项。**不得当成已同意**。
+- [2026-12-11 08:27] [工作记录] 已推送 8a399b4（累计 100 提交、工作区干净）；提交前做了敏感信息扫描与"声明属实性"验证；仅剩 HDR 导入与截图导出需人工点验 — model-viewer 第十六轮：提交并推送验收结果与经验（`8a399b4`）。**代码零改动**，仅受控文件 `PROJECT_MEMORY.md`。
+
+【提交】`8a399b4` `chore(memory): 记录真实场景验收结果与 Element Plus 下拉驱动经验`（+139/−29）。
+推送 `15f8d0d..8a399b4  main -> main`；重新 `git fetch` 后本地 HEAD = `origin/main` = **`8a399b4`**；`git status -sb` = `## main...origin/main`；工作区**完全干净**。
+**累计 100 个提交入库。**
+
+【提交前的三项核查（值得作为流程复用）】
+1. **敏感信息扫描**：`Select-String PROJECT_MEMORY.md 'token|password|secret|api[_-]?key|ghp_|sk-'` → **0 命中**。记忆文件会不断累积历史，提交前扫一遍是必要的。
+2. **声明属实性验证**：commit message 里写了"HDR 与截图各有多测覆盖"，提交前实际跑了
+   `cargo test --lib commands::environment` → **5 passed**、
+   `cargo test --lib commands::screenshot` → **8 passed**，确认不是凭印象写。
+3. **临时噪音检查**：探针路径（`src/utils/*.tmp.js`）的提及属**方法论记录**而非残留文件，保留是正确的；真正要清的是磁盘上的临时文件（已确认无）。
+
+【推送后重跑验证（不拿提交前的当数）】
+`cargo test` **65 passed**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **595/595**（51 文件）、`diagnose-sfc` 15/15。
+产物未重打包（本轮无代码改动）：安装包 **14.75 MB**、exe **17.40 MB**。
+
+【当前状态】v1.0.0 完整可交付：七种格式、MIT 许可、不签名（用户已决定）、技术债清空、真实场景验收通过（36 MB / 97 万面 / 75 fps）。
+
+【唯一剩余事项（需用户手动，自动化摸不到）】
+1. **HDR/EXR 导入** —— 点「光照」面板「导入」，选 `assets\hdr\灯光室-1.hdr`。
+2. **截图导出** —— 点工具栏「截图」，选 2× 高清。
+两处都要弹系统文件对话框，DOM 探针点不了；**后端逻辑已有单测覆盖**（`commands::environment` 5 个、`commands::screenshot` 8 个），只是端到端交互未经人工验证。已请用户试，**用户尚未回复**，不得当成已验证。
 
 ## 经验教训 Lessons Learned
 
@@ -2858,6 +2881,38 @@ const item = [...document.querySelectorAll('.el-dropdown-menu__item')].find(el =
 **教训**：验收素材要挑"最坏情况"与"边界格式"，而不是挑跑得最快的那个。
 
 【适用范围】所有用 DOM 探针驱动 Element Plus（或任何 teleport 浮层组件库）自动化验收的场景；【4】【5】适用于所有 UI 自动化验证。
+- [2026-12-11 08:28] [经验教训] commit message 里的"已完成/有测试"断言必须现场跑命令确认（文档超前于实现已踩过坑）；提交记忆文件前扫敏感信息；区分"临时文件"与"对临时文件的描述"；单测覆盖≠端到端验证 — 本轮（第十六轮，提交推送）的可复用经验，聚焦一条新东西：**commit message 里写结论前，先跑一遍验证那个结论**。
+
+【1｜commit message 里的事实陈述必须现场验证，不能凭印象】
+我在 message 里写了"HDR 与截图各有多测覆盖"。提交前实际跑了：
+```
+cargo test --lib commands::environment  → 5 passed
+cargo test --lib commands::screenshot   → 8 passed
+```
+确认属实后才提交。
+**为什么重要**：commit message 是**长期留存的文档**，而且比代码更难改（改它要 rebase/amend）。凭印象写"XX 已实现/已有测试"会成为未来的错误信息源——本项目此前就吃过文档超前于实现的亏（设计文档写"提供重建渲染器"，实际从未实现，第十三轮才发现）。
+**做法**：message 里每出现一个"已完成/已验证/有测试覆盖"的断言，就对应跑一条命令确认，把结果写进 message 而不是凭记忆写。
+
+【2｜提交前扫描敏感信息，对"记忆文件"尤其必要】
+记忆文件（`PROJECT_MEMORY.md`）会不断累积历史会话内容，是最容易不小心带上 token / 路径 / 内部地址的文件。
+本轮扫描：`Select-String PROJECT_MEMORY.md 'token|password|secret|api[_-]?key|ghp_|sk-'` → 0 命中。
+**做法**：把这条扫描固定成"提交记忆文件前"的必做步骤，成本 1 秒。
+
+【3｜区分"临时文件"与"对临时文件的描述"】
+记忆里保留 `src/utils/*.tmp.js` 这类字样是对的——那是**探针方法论**，未来还要用。
+要清的是**磁盘上真实存在的临时文件**。
+**教训**：审查"是否有残留"时，要区分**记录**与**实体**；把方法论描述当残留删掉，反而丢失可复用知识。
+
+【4｜"本轮无代码改动"时不必重新打包，但要说明为什么】
+本轮只改记忆文件，没有重打包，直接读了现有产物（安装包 14.75 MB / exe 17.40 MB）。
+**做法**：在汇报里写明"无代码改动，未重打包"，避免别人以为产物是旧的需要重出。同时仍重跑了全部测试——**"没改代码"不等于"不用验证"**（提交动作本身可能误加/漏加文件）。
+
+【5｜"等用户手动验证"的事项要标注为未验证，不能算完成】
+HDR 导入与截图导出需要系统文件对话框，DOM 探针点不了。
+记忆里明确写为"**后端逻辑已有单测覆盖（5/8 个），但端到端交互未经人工验证**"——既不夸大成"已完成"，也不夸大成"有缺陷"。
+**规则**：单测覆盖 ≠ 端到端验证。两类证据要分开陈述，别让读者误以为已经完整验证。
+
+【适用范围】所有需要写高质量 commit message 的场合；【1】【2】适用于每次提交；【5】适用于任何"分层验证"的汇报。
 
 ## 行动指南 Action Guide
 
@@ -3264,44 +3319,45 @@ i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目�
 - **两个未验证路径**：① 低性能模式切换（本机 DPR=1 不可测，需读 `renderer.getPixelRatio()` 并制造区分度，探针须先证明测量有区分度）；② WebGL 上下文丢失恢复（需 `WEBGL_lose_context`，零覆盖）。
 - **环境约束**：`pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删；`PROJECT_MEMORY.md` 受控、每次记忆后需一并提交；release 构建 1~2 分钟需后台跑；日志在 `~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）。
 - **实机验证口诀**：正常加载 = 7 行日志，只有 1 行 = 前端引擎构造抛错；跑前先 `Stop-Process -Force` 清残留实例。
-- [2026-12-10 10:50] [行动指南] 项目已完成：技术债清空 + 真实场景验收通过（36MB/97万面/75fps）；仅剩 HDR 导入与截图导出需人工点验；附环境约束与验收口诀 — model-viewer 当前状态（截至 2026-12-11 第十五轮）。**项目已完成：技术债清空、真实场景验收通过、无已知缺陷。**
+- [2026-12-10 10:50] [行动指南] 项目完成并同步于 8a399b4（100 提交、工作区干净）；仅剩 HDR 导入与截图导出需人工点验；附环境约束与全部验证口诀 — model-viewer 当前状态（截至 2026-12-11 第十六轮）。**项目已完成并同步：技术债清空、真实场景验收通过、工作区干净。**
 
-【Git 与产物】
-- 本地 = 远端 `origin/main` = **`15f8d0d`**（第十四轮修正文档后推送）。工作区仅 `PROJECT_MEMORY.md` 有未提交改动（受控文件，每次记忆后需单独提交）。
-- 累计约 99 个提交入库。
+【Git（实测）】
+- 本地 = 远端 `origin/main` = **`8a399b4`**（重新 fetch 后比对确认），工作区**完全干净**。
+- **累计 100 个提交**入库。
+- 远端 SSH 协议（`git@github.com:shiNeZer0/model-viewer.git`），推送无沙箱拦截。
+
+【产物与质量基线】
 - 安装包 **14.75 MB**、exe **17.40 MB**；`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`。
-- **许可证 MIT**（LICENSE + Cargo.toml + package.json + README 四处齐备）；**不做代码签名**（用户 2026-12-10 决定）。
-- 质量基线：`cargo test` **65**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **595/595**（51 文件）、`diagnose-sfc` 15/15。
+- **许可证 MIT**（LICENSE + Cargo.toml + package.json + README 四处齐备）；**不做代码签名**（用户 2026-12-10 决定，`NotSigned`，README 写明"未知发布者"是预期）。
+- `cargo test` **65**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **595/595**（51 文件）、`diagnose-sfc` 15/15。
 
-【第十五轮验收结果（全正常）】
-36 MB `飞机发动机2.glb`：**974,642 三角面 / 906,622 顶点 / 75 FPS**、内存 30.1 MB、0 ERROR/WARN。视图预设与着色模式切换后工具栏标签同步、适配视图正常、**keep-alive 往返后模型状态完好**（三角面数不变）。FBX（`qqq.fbx` 4.85 MB）正常加载。视觉截图确认贴图/阴影/网格/HUD 全正常。
+【唯一剩余事项：两项需用户手动点验（自动化摸不到）】
+1. **HDR / EXR 导入** —— 「光照」面板「导入」，选 `assets\hdr\灯光室-1.hdr`。
+2. **截图导出** —— 工具栏「截图」，选 2× 高清。
+两处都要弹系统文件对话框，DOM 探针点不了。**后端逻辑已有单测覆盖**（`commands::environment` 5 个、`commands::screenshot` 8 个），但**端到端交互未经人工验证**——这两类证据要分开看，不得当成已完整验证。已请用户试，**用户尚未回复**。
 
-【仍未覆盖的两项（自动化摸不到，需人工点一次）】
-1. **HDR / EXR 导入** —— 需要系统文件对话框。
-2. **截图导出** —— 需要保存对话框。
-这两项功能代码存在且有单测覆盖（`commands/environment.rs`、`commands/screenshot.rs` 均有测试），只是**端到端交互未人工验证过**。
-
-【明确不做（已有结论）】
+【明确不做（已有结论，别再翻案）】
 i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已删）；HDR 减张（受"必须离线可用"约束）；代码签名（用户 2026-12-10 决定不做）。
 
 【可做但不迫切（需用户判断价值）】
 - 前端 39 个文件无单测，但都是 WebGL/真实 DOM 集成层；关键逻辑已抽到 50 个可测小模块。判断：不必为覆盖率补测，除非某块反复出 bug。
-- `src/assets/` 是空目录（脚手架残留，无害，git 不跟踪空目录）。
-- `ViewerEngine.js` 1238 行（已从 1493 拆分，构造函数 250→141）—— 剩余主要是纯字段赋值，继续拆收益递减。
+- `src/assets/` 空目录（脚手架残留，无害）。
+- `ViewerEngine.js` 1238 行（已从 1493 拆分，构造函数 250→141）—— 剩余主要是纯字段赋值。
 
 【环境约束（务必保持）】
 - `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall spawn 被拒）。
-- **`PROJECT_MEMORY.md` 受控**：每次 memoir 记录后工作区必多一处改动，需单独提交。
+- **`PROJECT_MEMORY.md` 受控**：每次 memoir 记录后工作区必多一处改动，需单独提交；提交前扫敏感信息。
 - `.gitignore` 中 `public/draco`、`public/basis`、`benchmark-models`、`assets/hdr/`、`threejs-reference/` 不入库；**`public/hdr`（8 张/22 MB 内置压缩版）必须入库**。
 - release 构建 1~2 分钟（lto + codegen-units=1），后台跑并留足超时。
-- 日志：`~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）；数据库 `~/.model-viewer/app/app.db`（迁移 1-4，viewer_settings/recent_files/lighting_themes）。
-- 实机验证素材：`G:\.cache\测试文件\models\` 下有 15 个模型，最大 `飞机发动机2.glb` 36 MB；`assets\hdr\` 下 8 张 HDR（最大 21.26 MB）。本机 DPR=1、屏幕 3440x1440、远端 SSH 协议。
+- 日志 `~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）；数据库 `~/.model-viewer/app/app.db`（迁移 1-4）。
+- 验证素材：`G:\.cache\测试文件\models\` 15 个模型（最大 `飞机发动机2.glb` 36 MB）；`assets\hdr\` 8 张 HDR（最大 21.26 MB）。本机 DPR=1、屏幕 3440x1440。
 
 【验收/验证口诀（已固化）】
 - **正常启动加载模型 = 7 行日志**；只有 1 行 = 前端引擎构造抛错。跑前先 `Stop-Process -Force` 清残留实例（否则参数被转发，表现为"启动后空态"）。
 - **探针做法**：`src/utils/xxx.tmp.js` + `main.js` 里 `setTimeout` 动态 import，结果 `logFrontend` 写进 app.log；验证完删文件 + 还原 main.js + 复查无残留。**优先用隔离实例**（离屏容器自建引擎），不碰用户画面。
-- **驱动 Element Plus 下拉**：默认 hover 触发，必须悬停内部 `.el-tooltip__trigger`（不是 `.el-dropdown` 外层）；菜单项要按**可见性**筛选（45 个 popper 只有 1 个可见）。
-- **窗口截图**：`GetWindowRect` + `CopyFromScreen(rect)` 只截目标窗口；`SetForegroundWindow` 常被 Windows 前台锁拒绝，不要依赖抢焦点。
+- **驱动 Element Plus 下拉**：默认 hover 触发，必须悬停内部 `.el-tooltip__trigger`（不是 `.el-dropdown` 外层）；菜单项按**可见性**筛选（45 个 popper 只有 1 个可见）。
+- **窗口截图**：`GetWindowRect` + `CopyFromScreen(rect)` 只截目标窗口；`SetForegroundWindow` 常被 Windows 前台锁拒绝，别依赖抢焦点。
+- **commit message 里的"已完成/有测试"断言必须现场跑命令确认**（本项目出现过文档超前于实现的坑）。
 
 ## 备注 Notes
 

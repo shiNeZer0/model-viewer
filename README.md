@@ -104,7 +104,7 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单测
   会翻译成中文提示列进信息面板；文件声明的单位（`UnitScaleFactor`）会**自动预选「模型单位」**；
   PBR 材质不受 three 支持时回退为黏土材质并说明；旧版本 FBX（7.0 以下）给出可操作的报错（见设计文档 §35）
 
-**M6 — 最近文件、轴向覆盖、贴图路径、截图、HDR 导入与关联启动（第 1~6 项已完成；第 7 项打包产物已出、FPS 基准已采集，仅剩装包验收）**
+**M6 — 最近文件、轴向覆盖、贴图路径、截图、HDR 导入与关联启动（第 1~7 项全部完成）**
 
 - **最近文件**：工具栏「最近」入口 + 无模型时空状态页的列表；每条显示文件名、格式、大小、相对时间与打开次数
 - **按路径重新打开**（桌面端）：重开时对该路径/父目录**重新走一遍授权**（asset 协议 scope 不跨进程存活）
@@ -143,6 +143,10 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单测
 
 > **当前版本 1.0.0**（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处同步；界面「关于」里的版本号由 vite 在构建期从 `package.json` 注入，不再硬编码）。
 > 1.0.0 的判定依据：M0~M6 七项里程碑全部完成、装包验收四项通过、性能基准达标（10 万面 81 fps / 40 万面 74.7 fps）。
+> **端到端人工验收**（2026-12-11）：HDR 导入**可正常导入并显示**（实测导入 15.41 MB 的 `石林.hdr`，
+> 落盘为 `~/.model-viewer/app/env/石林-b598665e1be4df33.hdr`，按内容哈希命名以便复用）；
+> 截图导出**正常**（实测 3× 高清导出 4.34 MB / 8.26 MB 两张 PNG，由系统对话框选择保存位置）。
+> 两者与 36 MB / 97 万面模型的加载、视图与着色切换、keep-alive 切页往返一并验证通过，未发现缺陷。
 > **安装包已产出**：`src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe`（**14.75 MB**，
 > `FileVersion` / `ProductVersion` 均为 1.0.0，`LegalCopyright` 已填）。已装的 0.1.0 直接覆盖安装即可；
 > 两者 `identifier` 相同，不会并存两条卸载记录。
