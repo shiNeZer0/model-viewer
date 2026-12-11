@@ -1318,6 +1318,60 @@ threejs-reference/
 - 推送 `7847cec..a6e9042`；重新 fetch 后本地与远端均为 `a6e9042`；工作区**完全干净**。
 
 【未覆盖（已写进代码注释）】`antialias` 是 WebGLRenderer 构造参数、运行时改不了，故"低性能模式关闭直渲抗锯齿"只能靠重建引擎生效，不在本轮验证范围。上下文恢复后的 GPU 资源重建依赖 three 自身；真实驱动崩溃场景比显式 `loseContext()` 更复杂。
+- [2026-12-10 14:39] [工作记录] 全面核查"未完成项"：TODO 标记 0 个、DB 实测迁移 1-4 且 tasks/granted_dirs 均不存在；修正设计文档 §14.2 第 6 条过期表述（DROP TABLE tasks 早已由 0002 完成） — model-viewer 第十四轮：全面核查"还有什么没完成"，并修正一处过期文档。已提交推送（`15f8d0d`）。
+
+【核查方法（逐项用命令验证，不凭记忆）】
+- **TODO/FIXME/HACK 扫描**：`Get-ChildItem src,src-tauri\src,scripts -Recurse -Include *.js,*.vue,*.rs,*.mjs | Select-String 'TODO|FIXME|XXX|HACK|待实现|待补'` → **真正的标记 0 个**，命中的全是 `onXxx` 回调名、`C:\Users\xxx` 占位符、`xxx.hdr` 示例文件名等文字表述。
+- **设计文档推迟项扫描**：`Select-String docs\设计文档.md '待实现|待补|计划中|将在|推迟|未实现|后续版本|TODO'` → 发现 §14.2 第 6 条过期。
+- **Rust 测试分布**：10 个 .rs 文件中，`asset_scope.rs`(874)、`commands/asset.rs`(489)、`commands/screenshot.rs`(260)、`commands/environment.rs`(222)、`app_state.rs`(168)、`paths.rs`(129)、`open_request.rs`(99) 均有 `#[cfg(test)]`；**仅 `lib.rs`(123)、`main.rs`(5)、`commands/mod.rs`(4) 无测试 —— 都是入口与模块声明，属正常**。
+- **前端测试分布**：87 个源文件中 50 个有对应测试，39 个无。无测试的大文件都是 WebGL/真实 DOM 依赖的集成层（`ViewerEngine.js` 1238、`Viewer.vue` 640、`LightingPanel.vue` 456、`Settings.vue` 359、`platform/index.js` 344、`useModelOpen.js` 313）。
+- **数据库实测**（写了临时 python 脚本 `?mode=ro` 只读连接，用后删除）：tables = `_sqlx_migrations / lighting_themes / recent_files / sqlite_sequence / viewer_settings`；migrations = **[1,2,3,4]**；`viewer_settings` 18 行、`recent_files` 41 行、`lighting_themes` 0 行；**`tasks` 与 `granted_dirs` 均不存在**。
+- **模板残留检查**：`HelloWorld.vue` / `vite.svg` / `tauri.svg` **均不存在**；`public/` 只有 `favicon.png`；**`src/assets/` 是空目录**（git 不跟踪空目录、无代码引用，属脚手架残留，无害）。
+- **`tasks` 表引用扫描**：代码里 `FROM tasks|INTO tasks` **零引用**。
+
+【本轮唯一的实际产出：修正过期文档】
+`docs/设计文档.md` §14.2 第 6 条原写"`scan_supported_files`、空态最近文件列表、`DROP TABLE tasks`、模板示例文件清理**按计划推迟**"。
+**但 `DROP TABLE tasks` 早已由迁移 `0002_drop_tasks.sql` 完成**（实测库中无该表、迁移版本 4 已执行、代码零引用）。
+已改写为：`tasks` 表已由 0002 删除；`scan_supported_files` 已于 2026-12-09 决定不做；空态最近文件列表已随 M6-1 实现；**仅剩"模板示例文件清理"未做，且已无实际对象可清**（仓库无脚手架示例残留）。
+提交 `15f8d0d` `docs: 修正 §14.2 第 6 条的过期表述`，推送 `a6e9042..15f8d0d`。
+
+【核实后的结论：该做的都做完了】
+- 本地 = 远端 `origin/main` = **`15f8d0d`**，工作区**完全干净**，累计 **99 个提交**。
+- 质量基线：`cargo test` **65**、`pnpm test` **595/595**（51 文件）、`diagnose-sfc` 15/15、clippy 干净。
+- 产物：安装包 **14.75 MB**、exe **17.40 MB**，MIT 许可，不签名（用户已决定）。
+
+【剩余项分类（已向用户说明，性质不同）】
+**A. 明确不做（有结论，不是遗漏）**：i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（安全冲突，表已删）；HDR 减张（受"必须离线可用"约束）；代码签名（用户 2026-12-10 决定不做）。
+**B. 可做但不迫切（需用户判断价值）**：
+1. 前端 39 个文件无单测 —— 但都是 WebGL/真实 DOM 集成层，**关键逻辑早已抽到 50 个可测小模块**；判断是"不必为覆盖率数字补测试，除非某块反复出 bug"。
+2. `src/assets/` 空目录（脚手架残留，无害）—— 按规则不擅自删除非本次创建的文件。
+3. `ViewerEngine.js` 仍 1238 行（已从 1493 拆分，构造函数 250→141）—— 剩余主要是纯字段赋值，继续拆收益递减。
+
+【已向用户提出的下一步建议】用**真实场景手动验收**（打开大模型、切低性能模式、跳设置页再返回、导入 HDR、导出截图），这类手动过一遍能发现自动化测不到的实际体验问题。**用户尚未回答**，不得当成已同意。
+- [2026-12-11 08:25] [工作记录] 真实场景验收通过、无产品缺陷：36MB 模型 974,642 面 / 75fps、视图与着色切换、keep-alive 往返状态完好、FBX 正常；代码零改动 — model-viewer 第十五轮：真实场景手动验收（自动化版）。**未发现产品缺陷，代码零改动**，只有受控文件 `PROJECT_MEMORY.md` 变更。
+
+【验收设计与素材】
+写了 `src/utils/acceptance-probe.tmp.js`（临时，已删）+ `main.js` 里 `setTimeout` 动态 import，覆盖 6 条真实操作路径。素材用 `G:\.cache\测试文件\models\` 下的 36 MB `飞机发动机2.glb` 与 4.85 MB `qqq.fbx`（比茶壶更能暴露问题）。
+
+【实测结果（全部正常）】
+- **36 MB 模型**：canvas 1280×800，**974,642 三角面 / 906,622 顶点 / 75 FPS**，内存 30.1 MB，0 ERROR/WARN。
+- **视图预设**：切「前视图」→ 工具栏标签同步变「视图：前视图▾」。
+- **着色模式**：切「仅线框」→ 标签同步变「着色：仅线框▾」；随后切回「实体（贴图）」。
+- **适配视图**：三角面数不变（974,642），无异常。
+- **keep-alive 往返**：进设置页（路由 `#/settings`，此时 canvas 不在文档中）→ 返回后 canvas 尺寸一致、**三角面数不变**（974,642），模型状态保住。
+- **FBX 格式**（4.85 MB `qqq.fbx`）：正常加载，日志 `嗅探=Some("fbx") 大小=4851520 字节`，0 错误。
+- **视觉确认**：窗口级截图显示贴图、阴影、网格、HUD 全部正常。
+
+【值得记录的观察（非缺陷）】
+验收探针跑完后工具栏停在「视图：前视图」—— **探针修改的设置被持久化了**。说明验收探针会污染应用状态；若要严格隔离，应在结束时复原设置或使用独立配置目录。不影响正确性（用户本来就能改）。
+
+【仍未覆盖（自动化摸不到，需人工）】
+1. **HDR / EXR 导入** —— 需要弹系统文件对话框，DOM 探针点不了。
+2. **截图导出** —— 同样需要保存对话框。
+
+【验证结论】`cargo test` 65、`pnpm test` **595/595**（51 文件）、`diagnose-sfc` 15/15 全绿；`git diff` 仅 `PROJECT_MEMORY.md`，**代码零改动**；临时探针与 `main.js` 改动全部清除。
+
+【已向用户提问、尚未回答】是否先提交记忆更新，还是先手动试 HDR 导入与截图导出这两项。**不得当成已同意**。
 
 ## 经验教训 Lessons Learned
 
@@ -2749,6 +2803,61 @@ git rev-parse HEAD
 **教训**：验证某条路径时，顺手核对文档对它的承诺 —— 这类"文档超前于实现"的偏差，往往就藏在你正在验证的那一块。
 
 【适用范围】所有 WebGL / canvas 渲染项目的上下文丢失处理；【2】【3】适用于任何时序与开关类验证；【5】适用于所有新写的守卫测试。
+- [2026-12-11 08:25] [经验教训] el-dropdown 默认 hover 触发且悬停目标必须是内部 .el-tooltip__trigger；teleport 浮层有 45 个 popper 只有 1 个可见，筛选必须按可见性；连续两次假设失败就该打印真实 DOM — 本轮（第十五轮，真实场景验收）最核心的经验：**Element Plus 下拉菜单的自动化驱动有两个坑，我连踩两次**。
+
+【1｜el-dropdown 默认 `trigger: "hover"`，`.click()` 打不开它】
+源码位置：`node_modules/element-plus/es/components/tooltip/src/trigger.mjs`
+```js
+trigger: { type: definePropType([String, Array]), default: "hover" }
+```
+`el-dropdown` 直接复用 tooltip 的 trigger props，所以默认是**悬停触发**，不是点击。
+探针里 `element.click()` 只会触发一次 click，菜单不会展开 → 表现为"下拉项找不到"。
+**正确做法**：派发一串鼠标事件模拟真实悬停：
+```js
+for (const type of ['pointerenter','mouseenter','mouseover','pointermove','mousemove'])
+  node.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }))
+```
+
+【2｜悬停目标必须是**内部 trigger**，不能是 `.el-dropdown` 外层】
+这是第二个坑，也是我误判更久的一次。`.el-dropdown` 只是包装 div，真正带 `el-tooltip__trigger` 类的是它内部的 `button`：
+```
+[0] class="el-dropdown" text="视图：等轴测▾"
+    children=button.el-button el-tooltip__trigger
+    trigger=button.el-button el-tooltip__trigger
+```
+悬停外层**无效**；悬停内部 button 后 popper 才 `display:block`（实测 rect 76×236）。
+**正确写法**：
+```js
+const wrapper = [...document.querySelectorAll('.el-dropdown')].find(el => el.textContent.includes('视图'))
+const trigger = wrapper.querySelector('.el-tooltip__trigger') || wrapper.querySelector('button') || wrapper
+```
+
+【3｜菜单项有 45 个 popper 但只有 1 个可见 —— 必须按可见性筛选】
+Element Plus 会把所有下拉/提示的 popper 都 teleport 到 body 并常驻，未激活的是 `display:none`。实测 `.el-popper` 共 **45 个**（含数字输入的提示、颜色选择器标题等），`.el-dropdown-menu__item` 共 18 个。
+所以"按文本找菜单项"会命中隐藏的那个，点击无效。**必须同时校验可见性**：
+```js
+const item = [...document.querySelectorAll('.el-dropdown-menu__item')].find(el => {
+  if (!el.textContent.includes(text)) return false
+  const popper = el.closest('.el-popper')
+  return popper && getComputedStyle(popper).display !== 'none'
+})
+```
+**更一般**：凡 Element Plus / 任何 teleport 渲染的浮层，DOM 里"存在"不等于"可用"，筛选条件必须是可见性而非存在性。
+
+【4｜"验证失败"时先打印真实 DOM，别再猜】
+前两次失败我分别假设"trigger 是 click"和"悬停外层就行"，都错了。第三次改成写一个**只做诊断**的探针，把 `.el-dropdown` 的子元素结构、每个 popper 的 `display`、悬停前后的 `rect` 全部打出来，一眼看到 `[after 0] display=block rect=76x236`，立刻定位。
+**教训**：连续两次假设失败后，就该停止假设、改为输出观测数据。这也印证了前几轮反复出现的结论 —— **验证脚本自身会撒谎，而"打印测量值"比"调整断言"快得多**。
+
+【5｜验收探针会污染应用状态，要意识到这点】
+跑完验收后工具栏停在「视图：前视图」—— 探针改的设置**被持久化了**（写入 settings store 并经 SQLite 落库）。
+**影响**：不影响正确性（用户本来能改），但对"验收后应保持干净"的场景是噪音。
+**若要严格隔离**：御览结束把关键设置复原，或让应用用独立的数据目录启动。本轮只记录事实、未改代码。
+
+【6｜素材选择对验收价值影响很大】
+用 36 MB / 97 万面的模型验收，比 17 MB 茶壶更能暴露问题（帧率、内存、加载耗时都更有代表性）。同时补一个 **FBX** 用例，因为它是本项目格式边界最多的一种（设计文档记录了 5 类限制）。
+**教训**：验收素材要挑"最坏情况"与"边界格式"，而不是挑跑得最快的那个。
+
+【适用范围】所有用 DOM 探针驱动 Element Plus（或任何 teleport 浮层组件库）自动化验收的场景；【4】【5】适用于所有 UI 自动化验证。
 
 ## 行动指南 Action Guide
 
@@ -3155,43 +3264,44 @@ i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目�
 - **两个未验证路径**：① 低性能模式切换（本机 DPR=1 不可测，需读 `renderer.getPixelRatio()` 并制造区分度，探针须先证明测量有区分度）；② WebGL 上下文丢失恢复（需 `WEBGL_lose_context`，零覆盖）。
 - **环境约束**：`pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删；`PROJECT_MEMORY.md` 受控、每次记忆后需一并提交；release 构建 1~2 分钟需后台跑；日志在 `~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）。
 - **实机验证口诀**：正常加载 = 7 行日志，只有 1 行 = 前端引擎构造抛错；跑前先 `Stop-Process -Force` 清残留实例。
-- [2026-12-10 10:50] [行动指南] 技术债已清空（HEAD a6e9042、工作区干净、MIT+不签名已落实）；第十三轮补完两项验证并修复上下文丢失缺陷，测试 595/595 — model-viewer 当前状态（截至 2026-12-10 第十三轮）。**所有已知技术债已清空，两项遗留验证均已完成。**
+- [2026-12-10 10:50] [行动指南] 项目已完成：技术债清空 + 真实场景验收通过（36MB/97万面/75fps）；仅剩 HDR 导入与截图导出需人工点验；附环境约束与验收口诀 — model-viewer 当前状态（截至 2026-12-11 第十五轮）。**项目已完成：技术债清空、真实场景验收通过、无已知缺陷。**
 
-【Git 与产物（实测）】
-- 本地 = 远端 `origin/main` = **`a6e9042`**，工作区**完全干净**（无 modified、无 untracked）。累计 **12 个提交**入库。
+【Git 与产物】
+- 本地 = 远端 `origin/main` = **`15f8d0d`**（第十四轮修正文档后推送）。工作区仅 `PROJECT_MEMORY.md` 有未提交改动（受控文件，每次记忆后需单独提交）。
+- 累计约 99 个提交入库。
 - 安装包 **14.75 MB**、exe **17.40 MB**；`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`。
-- 许可证 **MIT**（LICENSE 文件 + Cargo.toml + package.json + README 四处齐备）；**不做代码签名**（用户已决定，exe 与安装包均 `NotSigned`，README 写明是预期）。
-- 质量基线：`cargo test` **65**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **595/595**（**51 文件**）、`diagnose-sfc` 15/15。
+- **许可证 MIT**（LICENSE + Cargo.toml + package.json + README 四处齐备）；**不做代码签名**（用户 2026-12-10 决定）。
+- 质量基线：`cargo test` **65**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **595/595**（51 文件）、`diagnose-sfc` 15/15。
 
-【第十三轮完成的两项验证（结论）】
-1. **低性能模式切换 —— 通过**。隔离引擎实例 + 先 `setMaxPixelRatio(3)` 制造区分度：`基准 limit=3 samples=4` → `开启 limit=1 samples=0` → `重复开启 changed=false`（幂等）→ `关闭 limit=3 samples=4`（恢复）→ `dispose` 干净。
-2. **WebGL 上下文丢失 —— 查出真实缺陷并修复**。原缺陷：丢失期间帧数仍递增（70→160，因为 GL 调用是静默 no-op）、且**完全没有 `webglcontextrestored` 处理**（画面不会自恢复，只能重启应用）。
-   修复后：丢失窗口 `46→46→46`（冻结）、恢复后 `106→197`（正常出图）。
-   涉及文件：`ViewerEngine.js`（`contextLost` 标记 + `renderFrame` 早退 + 快照暴露）、`engineEvents.js`（丢失时 stop、新增 restored 监听、解绑成对）、**新增 `engineEvents.test.js` 7 个纯 DOM 单测**、`docs/设计文档.md` 故障表第 6 行（原文承诺"提供重建渲染器"实际未实现，已改写）。
+【第十五轮验收结果（全正常）】
+36 MB `飞机发动机2.glb`：**974,642 三角面 / 906,622 顶点 / 75 FPS**、内存 30.1 MB、0 ERROR/WARN。视图预设与着色模式切换后工具栏标签同步、适配视图正常、**keep-alive 往返后模型状态完好**（三角面数不变）。FBX（`qqq.fbx` 4.85 MB）正常加载。视觉截图确认贴图/阴影/网格/HUD 全正常。
 
-【仍不确定/未覆盖（已写进代码注释，非待办）】
-- `antialias` 是 WebGLRenderer 构造参数、运行时改不了 → 低性能模式对"直渲路径抗锯齿"的影响只能靠重建引擎生效，不在验证范围。
-- 上下文恢复后的 GPU 资源重建依赖 three 自身；真实驱动崩溃场景比显式 `loseContext()` 更复杂。
+【仍未覆盖的两项（自动化摸不到，需人工点一次）】
+1. **HDR / EXR 导入** —— 需要系统文件对话框。
+2. **截图导出** —— 需要保存对话框。
+这两项功能代码存在且有单测覆盖（`commands/environment.rs`、`commands/screenshot.rs` 均有测试），只是**端到端交互未人工验证过**。
 
-【下一步（若继续）】没有明确的技术待办了。可选方向：
-- 用真实场景复核一次（跳设置页再返回、切换低性能开关、观察是否有异常）—— 保持信心；
-- 或按用户需要继续功能迭代。
+【明确不做（已有结论）】
+i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已删）；HDR 减张（受"必须离线可用"约束）；代码签名（用户 2026-12-10 决定不做）。
+
+【可做但不迫切（需用户判断价值）】
+- 前端 39 个文件无单测，但都是 WebGL/真实 DOM 集成层；关键逻辑已抽到 50 个可测小模块。判断：不必为覆盖率补测，除非某块反复出 bug。
+- `src/assets/` 是空目录（脚手架残留，无害，git 不跟踪空目录）。
+- `ViewerEngine.js` 1238 行（已从 1493 拆分，构造函数 250→141）—— 剩余主要是纯字段赋值，继续拆收益递减。
 
 【环境约束（务必保持）】
 - `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall spawn 被拒）。
-- **`PROJECT_MEMORY.md` 是受控文件**：每次 memoir 记录后工作区必多一处改动，下次提交需**单独带上**（"提交数 = 功能提交 + 1"是常态）。
-- `.gitignore` 中 `public/draco`、`public/basis`、`benchmark-models`、`assets/hdr/`、`threejs-reference/` 均不入库；**`public/hdr`（8 张 / 22 MB 内置压缩版）必须入库**。
-- release 构建 **1~2 分钟**（`lto` + `codegen-units=1`），后台跑并留足超时。
-- 日志：`~/.model-viewer/app/app.log`，2 MB × 保 5 份，时间戳 **UTC**；只记末段文件名（`paths::log_target`）。
-- 实机验证模型：`G:\.cache\测试文件\models\茶壶.glb`（17.8 MB）。本机 **DPR=1**、屏幕 3440x1440。
-- 远端 SSH 协议，推送无沙箱拦截。
+- **`PROJECT_MEMORY.md` 受控**：每次 memoir 记录后工作区必多一处改动，需单独提交。
+- `.gitignore` 中 `public/draco`、`public/basis`、`benchmark-models`、`assets/hdr/`、`threejs-reference/` 不入库；**`public/hdr`（8 张/22 MB 内置压缩版）必须入库**。
+- release 构建 1~2 分钟（lto + codegen-units=1），后台跑并留足超时。
+- 日志：`~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）；数据库 `~/.model-viewer/app/app.db`（迁移 1-4，viewer_settings/recent_files/lighting_themes）。
+- 实机验证素材：`G:\.cache\测试文件\models\` 下有 15 个模型，最大 `飞机发动机2.glb` 36 MB；`assets\hdr\` 下 8 张 HDR（最大 21.26 MB）。本机 DPR=1、屏幕 3440x1440、远端 SSH 协议。
 
-【实机验证口诀（已固化）】
-正常启动加载模型 = **7 行日志**；**只有 1 行 = 前端引擎构造抛错**。跑前先 `Get-Process -Name model-viewer | Stop-Process -Force` 清残留实例（否则参数被转发，表现为"启动后空态"）。
-**探针做法**：`src/utils/xxx.tmp.js` + `main.js` 里 `setTimeout` 动态 import，结果用 `logFrontend` 写进 app.log；验证完删文件 + 还原 main.js + 复查无残留。**探针优先用隔离实例**（离屏容器自建引擎），不碰用户画面。
-
-【明确不做（已有结论，别再翻案）】
-i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已删）；HDR 减张（受"必须离线可用"约束）；代码签名（用户 2026-12-10 决定不做）。
+【验收/验证口诀（已固化）】
+- **正常启动加载模型 = 7 行日志**；只有 1 行 = 前端引擎构造抛错。跑前先 `Stop-Process -Force` 清残留实例（否则参数被转发，表现为"启动后空态"）。
+- **探针做法**：`src/utils/xxx.tmp.js` + `main.js` 里 `setTimeout` 动态 import，结果 `logFrontend` 写进 app.log；验证完删文件 + 还原 main.js + 复查无残留。**优先用隔离实例**（离屏容器自建引擎），不碰用户画面。
+- **驱动 Element Plus 下拉**：默认 hover 触发，必须悬停内部 `.el-tooltip__trigger`（不是 `.el-dropdown` 外层）；菜单项要按**可见性**筛选（45 个 popper 只有 1 个可见）。
+- **窗口截图**：`GetWindowRect` + `CopyFromScreen(rect)` 只截目标窗口；`SetForegroundWindow` 常被 Windows 前台锁拒绝，不要依赖抢焦点。
 
 ## 备注 Notes
 
