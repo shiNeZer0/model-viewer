@@ -115,6 +115,23 @@ export function storeEnvironmentMap(path) {
   return invoke('store_environment_map', { path })
 }
 
+/* --------------------------- 缩略图缓存（手动生成） --------------------------- */
+
+/**
+ * 把当前视角的缩略图写进应用的缩略图缓存。
+ *
+ * `modelPath` 是模型自身的绝对路径：Rust 侧用它算缓存键并读取文件大小/修改时间写入元数据，
+ * 前端**不决定**缓存文件名（否则一次错误调用就能往缓存目录里塞任意文件）。
+ */
+export function saveModelThumbnail({ modelPath, base64 }) {
+  return invoke('save_model_thumbnail', { modelPath, base64 })
+}
+
+/** 删除某个模型的缩略图缓存；返回是否真的删掉了东西 */
+export function deleteModelThumbnail(modelPath) {
+  return invoke('delete_model_thumbnail', { modelPath })
+}
+
 /* --------------------- 关联文件启动 / 单实例（M6-6） --------------------- */
 
 /** 首次启动时命令行里带的模型路径（双击关联文件），没有则 null */

@@ -36,5 +36,7 @@ export const capabilities = {
   persistence: isTauri ? 'sqlite' : 'localStorage',
   /** 原生（系统层）拖放事件 */
   nativeDragDrop: isTauri,
+  /** 能为模型生成资源管理器缩略图（需要固定缓存目录 + Shell 扩展，仅桌面版） */
+  thumbnailCache: isTauri,
   runtimeLabel: isTauri ? '桌面版' : 'Web 预览',
 }

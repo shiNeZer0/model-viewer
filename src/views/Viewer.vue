@@ -11,12 +11,15 @@
         :auto-rotate="settings.autoRotate"
         :view-preset="currentPreset"
         :shading-mode="display.shadingMode"
+        :can-generate-thumbnail="canGenerateThumbnail"
+        :generating-thumbnail="generatingThumbnail"
         @open="openViaDialog"
         @fit="onFitView"
         @reset="onResetView"
         @view-preset="onViewPreset"
         @shading-mode="display.update('shadingMode', $event)"
         @screenshot="onScreenshot"
+        @generate-thumbnail="onGenerateThumbnail"
         @update:auto-rotate="settings.setAutoRotate"
         @settings="router.push('/settings')"
       >
@@ -174,10 +177,12 @@ import ModelCanvas from '../components/viewer/ModelCanvas.vue'
 import { useHotkeys } from '../composables/useHotkeys.js'
 import { useModelOpen } from '../composables/useModelOpen.js'
 import { DEFAULT_SCREENSHOT_SCALE, buildScreenshotFileName } from '../core/screenshot.js'
+import { THUMBNAIL_SIZE, composeSquarePng, describeThumbnailTarget } from '../core/thumbnail.js'
 import { DEFAULT_VIEW_PRESET, VIEW_PRESETS } from '../core/three/viewPresets.js'
 import {
   capabilities,
   resolveStoredEnvironment,
+  saveModelThumbnail,
   saveScreenshot,
   subscribeOpenRequest,
   takeStartupModelPath,
@@ -234,6 +239,13 @@ const asideCollapsed = ref(true)
 const isActive = ref(true)
 /** 「最近」弹层是否展开（点开某个历史文件后要主动收起） */
 const recentMenuOpen = ref(false)
+/**
+ * 「生成缩略图」是否可用：只有桌面版能写进固定的缓存目录并由资源管理器读出来。
+ * Web 预览下按钮保留但禁用，并用 tooltip 解释原因（而不是让按钮凭空消失）。
+ */
+const canGenerateThumbnail = computed(() => capabilities.thumbnailCache && Boolean(model.filePath))
+/** 生成中的进行态：防止连点导致同一个模型被写两次、也防止用户以为没生效 */
+const generatingThumbnail = ref(false)
 
 const { openViaDialog, openPath, cancelLoading, fitView, registerDropTarget, retryMissingResources } =
   useModelOpen(engineRef)
@@ -275,11 +287,20 @@ function onOpenRecent(path) {
 /**
  * 引擎就绪后再处理"启动时带着文件"：双击关联文件打开时，模型必须在引擎存在之后才能上屏。
  * 若在 onMounted 里做，engineRef 还是 null，只会得到一句"渲染器尚未就绪"。
+ *
+ * **刻意不发「正在打开」的 toast**。
+ *
+ * 加载过程已经有 `LoadingOverlay`（带文件名、进度百分比与取消按钮，见本文件模板），
+ * 它才是用户该看的东西：既说明在加载，也允许中途取消。
+ * 再叠一条固定时长的 toast 只会造成两种糟糕观感——
+ * 大模型（如 35 MB 的 glb）加载十几秒时 toast 早早消失、看起来"提示没了但模型没出来"；
+ * 或者模型都已上屏、toast 还挂在屏幕上。两者都像程序卡住。
+ *
+ * 因此这里只负责"把路径打开"，进度与反馈全部交给 LoadingOverlay。
  */
 async function consumeStartupOpen() {
   const path = await takeStartupModelPath()
   if (!path) return
-  ElMessage.info(`正在打开：${path}`)
   await openPath(path, { source: 'startup' })
 }
 
@@ -333,6 +354,67 @@ async function onScreenshot(scale = DEFAULT_SCREENSHOT_SCALE) {
     ElMessage.success(`截图已保存：${result.path}`)
   } catch (error) {
     ElMessage.error(describeError(error))
+  }
+}
+
+/**
+ * 生成资源管理器缩略图（手动触发，设计见 docs/设计文档.md §51）。
+ *
+ * 顺序不能反：**先同步取像素，再整理成正方形，最后交给 Rust 写缓存**。
+ * 与截图导出的理由相同 —— 渲染器没有开 `preserveDrawingBuffer`，
+ * 浏览器可能在合成之后清空绘制缓冲区，一旦中间插入 `await`（等用户确认、等 IPC 往返前先干别的），
+ * 再想读像素就只剩一张空图。所以 `captureImage` 这一步必须与按钮点击处于同一个同步任务里。
+ *
+ * 失败一律给出可操作的提示，不静默：
+ * - 无引擎/无路径 → 说明为什么现在不能生成；
+ * - 整理或写盘失败 → 翻译后端错误码。
+ */
+async function onGenerateThumbnail() {
+  if (generatingThumbnail.value) return
+
+  const engine = engineRef.value
+  if (!engine) {
+    ElMessage.warning('渲染器尚未就绪，请稍后重试')
+    return
+  }
+  const modelPath = model.filePath
+  if (!modelPath) {
+    ElMessage.warning('当前模型没有可用的文件路径，无法生成缩略图')
+    return
+  }
+  if (!capabilities.thumbnailCache) {
+    ElMessage.warning('仅桌面版支持生成资源管理器缩略图')
+    return
+  }
+
+  generatingThumbnail.value = true
+  try {
+    /*
+     * 同步取当前画面（必须与本次点击同一个任务）。
+     * `square: true` 让引擎用**正方形视锥**重渲一帧，而不是"截宽图再塞进正方形"——
+     * 后者会在上下留出两条背景色黑边（用户实测反馈的问题）。
+     */
+    const raw = engine.captureImage({ scale: 1, square: true })
+    if (!raw) throw new Error('THUMBNAIL_NO_DATA: 渲染器没有返回图像数据')
+
+    // 已经是正方形画面：这里只做尺寸归一（缩放到固定边长），不再需要留边铺底。
+    // 仍传 backgroundColor 作为兜底：万一视口是透明背景，铺底可避免出现棋盘格。
+    const backgroundColor = display.background === 'transparent' ? undefined : display.backgroundColor
+    const dataUrl = await composeSquarePng({ dataUrl: raw, size: THUMBNAIL_SIZE, backgroundColor })
+
+    const saved = await saveModelThumbnail({ modelPath, dataUrl })
+    const target = describeThumbnailTarget(model.fileName)
+    ElMessage.success(
+      saved.replaced
+        ? `已更新 ${target} 的缩略图（${saved.imagePx}×${saved.imagePx}）`
+        : `已生成 ${target} 的缩略图（${saved.imagePx}×${saved.imagePx}）`,
+    )
+    logFrontend('info', 'viewer', `缩略图已写入缓存 key=${saved.key} bytes=${saved.bytes}`)
+  } catch (error) {
+    ElMessage.error(describeError(error))
+    logFrontend('warn', 'viewer', '生成缩略图失败', error)
+  } finally {
+    generatingThumbnail.value = false
   }
 }
 

@@ -28,6 +28,20 @@ const ERROR_TEMPLATES = {
   SCREENSHOT_DECODE_FAILED: (detail) => `截图数据无法解析：${detail}`,
   SCREENSHOT_WRITE_FAILED: (detail) => `截图写入失败：${detail}`,
   LOAD_CANCELLED: () => '已取消加载',
+  THUMBNAIL_UNSUPPORTED: () => '仅桌面版支持生成资源管理器缩略图',
+  THUMBNAIL_NO_MODEL: () => '当前模型没有可用的文件路径，请先按路径打开模型',
+  THUMBNAIL_NO_DATA: (detail) => `生成缩略图失败：渲染器没有返回图像数据${detail ? `（${detail}）` : ''}`,
+  THUMBNAIL_IMAGE_DECODE_FAILED: () => '生成缩略图失败：截图无法解码',
+  THUMBNAIL_CANVAS_FAILED: () => '生成缩略图失败：无法创建绘图画布',
+  THUMBNAIL_NOT_SQUARE: (detail) => `缩略图必须是正方形：${detail}`,
+  THUMBNAIL_SOURCE_MISSING: (detail) => `模型文件已不存在，无法生成缩略图：${detail}`,
+  THUMBNAIL_SOURCE_INVALID: (detail) => `该文件不能作为缩略图来源：${detail}`,
+  THUMBNAIL_SOURCE_UNREADABLE: (detail) => `读取模型文件信息失败：${detail}`,
+  THUMBNAIL_DECODE_FAILED: (detail) => `缩略图数据无法解析：${detail}`,
+  THUMBNAIL_WRITE_FAILED: (detail) => `缩略图写入失败：${detail}`,
+  THUMBNAIL_META_FAILED: (detail) => `缩略图元数据写入失败：${detail}`,
+  THUMBNAIL_DELETE_FAILED: (detail) => `删除缩略图失败：${detail}`,
+  THUMBNAIL_STATS_FAILED: (detail) => `读取缩略图缓存信息失败：${detail}`,
 }
 
 /** 把任意抛出物归一成字符串 */

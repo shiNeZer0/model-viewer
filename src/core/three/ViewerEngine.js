@@ -586,7 +586,7 @@ export class ViewerEngine {
    * 注意：CSS2D 的尺寸标注、信息 HUD、动画控制条都是 DOM 覆盖层，**不会**出现在截图里
    * （截图是纯 3D 画面，这也是导出图片时通常期望的行为）。
    */
-  captureImage({ scale = 2, type = 'image/png', quality } = {}) {
+  captureImage({ scale = 2, type = 'image/png', quality, square = false } = {}) {
     if (this.disposed || !this.canvas) return null
 
     const width = Math.max(this.container.clientWidth, 1)
@@ -594,8 +594,43 @@ export class ViewerEngine {
     const baseRatio = Math.min(window.devicePixelRatio || 1, this.pixelRatioLimit)
     const exportRatio = resolveExportRatio({ baseRatio, scale, width, height })
 
+    /*
+     * 正方形取景（缩略图用）。
+     *
+     * 为什么不能"截宽图再等比塞进正方形"：视口通常是宽幅（例如 3440×1440），
+     * 一张宽图按 contain 塞进正方形，只能按宽度铺满，上下必然留出两条背景色边 ——
+     * 实测用户看到的就是"上下有很宽的给黑边"。
+     *
+     * 正确做法是**换一个正方形视锥再渲染**：把 camera.aspect 临时设成 1，
+     * 渲染尺寸也按正方形（边长取短边，保证内容与屏幕上看到的一样多），
+     * 这样出图本身就是正方形画面，不需要任何留边。
+     *
+     * 注意：这里改的是**临时**状态，finally 里必须还原（含 aspect 与投影矩阵）。
+     */
+    const squareSide = square ? Math.min(width, height) : 0
+    const renderWidth = square ? squareSide : width
+    const renderHeight = square ? squareSide : height
+    const previousAspect = this.camera.aspect
+
+    // 正方形取景时像素比按边长换算，避免小窗口下出图分辨率过低
+    const squareRatio = square
+      ? resolveExportRatio({
+          baseRatio,
+          scale,
+          width: renderWidth,
+          height: renderHeight,
+        })
+      : exportRatio
+
     try {
-      if (exportRatio !== baseRatio) {
+      if (square) {
+        this.camera.aspect = 1
+        this.camera.updateProjectionMatrix()
+        this.renderer.setPixelRatio(squareRatio)
+        this.renderer.setSize(renderWidth, renderHeight, false)
+        this.postFx.setSize(renderWidth, renderHeight, squareRatio)
+        this.cssRenderer.setSize(renderWidth, renderHeight)
+      } else if (exportRatio !== baseRatio) {
         this.renderer.setPixelRatio(exportRatio)
         this.renderer.setSize(width, height, false)
         this.postFx.setSize(width, height, exportRatio)
@@ -603,15 +638,23 @@ export class ViewerEngine {
       this.renderFrame()
       const dataUrl = this.canvas.toDataURL(type, quality)
       console.info(
-        `[ViewerEngine] 截图完成: ${width}×${height} @${exportRatio}x → ${Math.round(dataUrl.length / 1024)} KB`,
+        `[ViewerEngine] 截图完成: ${renderWidth}×${renderHeight} @${square ? squareRatio : exportRatio}x` +
+          `${square ? '（正方形取景）' : ''} → ${Math.round(dataUrl.length / 1024)} KB`,
       )
       return dataUrl
     } catch (error) {
       console.error('[ViewerEngine] 截图失败', error)
       return null
     } finally {
-      // 恢复显示用的像素比并立刻重绘：否则画布会停在导出分辨率上
-      if (exportRatio !== baseRatio) {
+      // 恢复显示用的取景与像素比并立刻重绘：否则画布会停在导出分辨率上
+      if (square) {
+        this.camera.aspect = previousAspect
+        this.camera.updateProjectionMatrix()
+        // handleResize 有 lastResizeKey 短路，这里必须先清键，否则尺寸还原被挡住
+        this.lastResizeKey = null
+        this.handleResize()
+        this.renderFrame()
+      } else if (exportRatio !== baseRatio) {
         this.handleResize()
         this.renderFrame()
       }

@@ -58,6 +58,22 @@
       </template>
     </el-dropdown>
 
+    <el-tooltip
+      :content="thumbnailHint"
+      placement="bottom"
+      :disabled="!thumbnailHint"
+    >
+      <span>
+        <el-button
+          :disabled="!hasModel || !canGenerateThumbnail"
+          :loading="generatingThumbnail"
+          @click="emit('generate-thumbnail')"
+        >
+          <el-icon><IconImage /></el-icon><span>生成缩略图</span>
+        </el-button>
+      </span>
+    </el-tooltip>
+
     <slot name="recent" />
 
     <div class="viewer-toolbar__spacer" />
@@ -87,6 +103,7 @@ import { SHADE_MODES, resolveShadeMode } from '../../core/three/shadeModes.js'
 import { VIEW_PRESETS, resolveViewPreset } from '../../core/three/viewPresets.js'
 import IconFitScreen from '~icons/material-symbols/fit-screen'
 import IconFolderOpen from '~icons/material-symbols/folder-open'
+import IconImage from '~icons/material-symbols/image'
 import IconPalette from '~icons/material-symbols/palette'
 import IconPhotoCamera from '~icons/material-symbols/photo-camera'
 import IconRestartAlt from '~icons/material-symbols/restart-alt'
@@ -99,6 +116,9 @@ const props = defineProps({
   autoRotate: { type: Boolean, default: false },
   viewPreset: { type: String, default: '' },
   shadingMode: { type: String, default: '' },
+  /** 当前运行环境是否支持写资源管理器缩略图（仅桌面版） */
+  canGenerateThumbnail: { type: Boolean, default: false },
+  generatingThumbnail: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
@@ -109,11 +129,24 @@ const emit = defineEmits([
   'view-preset',
   'shading-mode',
   'screenshot',
+  'generate-thumbnail',
   'settings',
 ])
 
 const currentPresetLabel = computed(() => resolveViewPreset(props.viewPreset)?.label ?? '等轴测')
 const currentShadeLabel = computed(() => resolveShadeMode(props.shadingMode)?.label ?? '实体')
+
+/**
+ * 只在"按钮不可用的原因"值得解释时才给 tooltip：
+ * 没有模型 / 加载中是自明的（按钮本来就灰着），缺的是"为什么 Web 版用不了"。
+ */
+const thumbnailHint = computed(() => {
+  if (!props.canGenerateThumbnail) {
+    return '仅桌面版支持：Web 预览没有资源管理器缩略图缓存目录'
+  }
+  if (!props.hasModel) return ''
+  return '以当前视角生成缩略图，供 Windows 资源管理器显示'
+})
 </script>
 
 <style scoped>

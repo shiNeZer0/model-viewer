@@ -283,6 +283,40 @@ export async function saveScreenshot({ dataUrl, fileName }) {
   return { saved: true, path: saved.path, bytes: saved.bytes }
 }
 
+/* --------------------------- 缩略图缓存（手动生成） --------------------------- */
+
+/**
+ * 为当前模型生成/更新资源管理器缩略图。
+ *
+ * 桌面端：把正方形 PNG 交给 Rust 写入 `<应用数据目录>/thumbs/<路径哈希>.png`，
+ * 再由 Windows Shell 扩展在资源管理器里读出来；Web 端没有这个概念，明确拒绝而不是假装成功。
+ *
+ * @param {{modelPath: string, dataUrl: string}} options
+ * @returns {Promise<{path: string, key: string, bytes: number, imagePx: number, replaced: boolean}>}
+ */
+export async function saveModelThumbnail({ modelPath, dataUrl }) {
+  if (!isTauri) throw new Error('THUMBNAIL_UNSUPPORTED: 仅桌面版支持资源管理器缩略图')
+  if (typeof modelPath !== 'string' || !modelPath) {
+    throw new Error('THUMBNAIL_NO_MODEL: 当前模型没有可用的文件路径')
+  }
+  if (typeof dataUrl !== 'string' || !dataUrl) {
+    throw new Error('THUMBNAIL_NO_DATA: 渲染器没有返回图像数据')
+  }
+
+  const backend = await loadTauriBackend()
+  return backend.saveModelThumbnail({
+    modelPath,
+    base64: stripDataUrlPrefix(dataUrl),
+  })
+}
+
+/** 删除当前模型的缩略图（文件不存在不算错误）；Web 端无操作 */
+export async function deleteModelThumbnail(modelPath) {
+  if (!isTauri) return false
+  const backend = await loadTauriBackend()
+  return backend.deleteModelThumbnail(modelPath)
+}
+
 /* --------------------------- 环境贴图导入（M6-5） --------------------------- */
 
 /**
