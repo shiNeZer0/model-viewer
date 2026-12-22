@@ -1,0 +1,40 @@
+[package]
+name = "model-thumb-shell"
+version = "1.0.0"
+description = "Windows 资源管理器缩略图扩展：按模型路径读出应用生成的缩略图缓存"
+edition = "2021"
+license = "MIT"
+
+# cdylib = 最终产出 model_thumb_shell.dll，由资源管理器在缩略图宿主进程里加载。
+# rlib 只为让单元测试能覆盖纯逻辑部分（COM 入口本身无法在单测里跑起来）。
+[lib]
+name = "model_thumb_shell"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+model-thumb-core = { path = "../model-thumb-core" }
+serde_json = "1.0"
+
+[target.'cfg(windows)'.dependencies]
+# 用 windows crate 而不是手写 vtable：接口定义（IThumbnailProvider / IPersistFile /
+# IClassFactory）全部由它生成，#[implement] 负责引用计数与 QueryInterface，
+# 手写这些是"能跑但一升级就错"的典型来源。
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    # 预览窗格（IPreviewHandler）需要自建子窗口来绘制，因此要窗口消息、
+    # 绘图（BeginPaint/EndPaint）与模块句柄；缩略图侧不需要这些
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    # 预览窗格的 e2e 测试用 PrintWindow 抓窗口像素；也供将来可能的相册化输出使用
+    "Win32_Storage_Xps",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# `#[implement]` 展开成 `::windows_core::...` 的绝对路径，必须让 crate 名叫 windows_core 的包
+# 在本 crate 的 extern prelude 里可见（windows 只是把它 re-export 成 windows::core）。
+windows-core = "0.61"

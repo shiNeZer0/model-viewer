@@ -1,0 +1,4 @@
+LIBRARY model_thumb_shell
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE
