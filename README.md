@@ -12,8 +12,37 @@
 ## 环境要求
 
 - Node.js 22（见 `.nvmrc`）+ pnpm（**不使用 npm**，仓库已删除 `package-lock.json`）
-- Rust stable-msvc + Visual Studio 生成工具（桌面版必需）
+- Rust stable（Windows 用 `stable-msvc`；Linux/macOS 用 `stable` 即可）
 - Windows 需安装 WebView2 运行时（Win11 自带）
+- Linux 需系统 WebKitGTK（见下节）
+
+### Linux（已配置，**未经实机回归**）
+
+代码与配置层面已支持 Linux，但**本项目只在 Windows 上做过端到端验收**，Linux 首次使用请按下面的清单自查（设计文档 §13「目标平台」、§27.2）。
+
+**系统依赖**（Debian / Ubuntu 22.04+；Tauri 2 需要 WebKitGTK **4.1**）：
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
+  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+  libsoup-3.0-dev pkg-config
+```
+
+Fedora：`sudo dnf install webkit2gtk4.1-devel openssl-devel libappindicator-gtk3-devel librsvg2-devel`；Arch：`sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg`。
+
+**构建与打包**：
+
+```bash
+pnpm install
+pnpm tauri build                 # 产出 deb + AppImage（见 src-tauri/tauri.linux.conf.json）
+```
+
+打包目标由**平台配置文件** `src-tauri/tauri.linux.conf.json` 指定为 `deb` + `appimage`，它与主配置合并后**只影响 Linux**，Windows 仍是 NSIS。原因：Tauri 的 bundler 会把请求的 target 与本平台原生类型求交集，主配置里写死的 `nsis` 在 Linux 上会被过滤掉，导致一个包也不产出。单独出某一个包：`pnpm tauri build --bundles deb`。
+
+**SQLite 无需系统包**：走 `sqlx/sqlite` 的 `bundled` 特性在编译期内置，不需要 `libsqlite3-dev`。
+
+**Linux 上的文件关联**（`.desktop` 的 `MimeType=`）：只对 shared-mime-info 里真实存在的类型生效 —— `glb` / `gltf` / `stl` / `obj` / `3mf` 双击可关联打开；**`ply` 与 `fbx` 没有注册的 MIME 类型**（IANA 与 freedesktop 均无），双击不会自动关联，请用「打开文件」对话框或拖入窗口。AppImage 的桌面集成依赖发行版或 `appimaged`，关联效果弱于 deb 安装。
+
 
 ## 常用命令
 
@@ -126,6 +155,19 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单测
   已保存的光照主题都能照常复现（同名内容相同的文件只留一份副本）。
   Web 预览下导入的贴图只对本次会话有效，刷新后会退回程序化环境（界面已说明）
 
+**资源管理器缩略图（手动生成）**
+
+- 打开模型、调到满意角度后点工具栏「生成缩略图」，软件按**当前视角**渲染一张
+  **256×256 正方形 PNG** 存入应用缓存，Windows 资源管理器会把该模型文件显示成这张图
+- 只写应用自己的缓存目录（`~/.model-viewer/app/thumbs`），**不改动用户的模型目录**；
+  文件名按「模型路径哈希」，同一模型反复生成只覆盖同一组文件，不会堆积
+- 缓存带元数据（源文件大小 + 修改时间）：模型被替换或改动后旧图自动失效，
+  资源管理器回退系统默认图标——**宁可没图，也不显示一张与文件不符的图**
+- 只有**生成过**的模型有缩略图，其余仍是系统默认图标；Web 预览无此能力（按钮禁用并说明原因）
+- **预览窗格**（资源管理器右侧的大图）同样会显示这张图；没生成过时窗格里会提示怎么生成
+- **重新生成会立即生效**：不需要按 F5。软件落盘后会同时更新资源管理器自己的缩略图缓存
+- 需要注册一个轻量 Shell 扩展（见下节「资源管理器缩略图扩展」）
+
 **界面（M4/M5 期间的用户定案）**
 
 - **动画控制条**悬浮在渲染区底部（片段选择 / 播放·暂停 / 停止 / 时间轴 / 倍速 / 循环模式），只在模型含动画时出现
@@ -139,17 +181,62 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单测
 - **光源可视化**：光照面板「在视口中显示光源」（默认关、开关会被记住）。三盏灯以彩色圆点标出位置、
   连线指向它的照射方向，旁边标注角色名与强度；**关闭的灯显示为灰色**，被模型挡住时也可见（见设计文档 §34）
 
-## 版本（v1.0.0）
+## 资源管理器缩略图与预览扩展（仅 Windows）
 
-> **当前版本 1.0.0**（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处同步；界面「关于」里的版本号由 vite 在构建期从 `package.json` 注入，不再硬编码）。
+资源管理器的缩略图与预览窗格都由操作系统通过 COM 扩展获取，因此需要一次性注册一个随项目提供的
+轻量 DLL（`src-tauri/crates/model-thumb-shell`，约 275 KB）。**不注册也能用查看器**，只是没有缩略图/预览。
+
+同一个 DLL 提供两项能力：抽屉里的**缩略图**（`IThumbnailProvider`）与选中文件后右侧的**预览窗格大图**
+（`IPreviewHandler`），两者共用同一张缓存图。
+
+**用安装包装**：不需要任何额外操作。`pnpm tauri build` 会把扩展 DLL 一起打包，
+安装时由 NSIS 自动注册、卸载时自动清理（实测安装后立即可用、卸载后无残留）。
+
+**从源码运行**（`pnpm tauri dev` 或手动构建）时安装器没有参与，需手动注册一次
+（per-user，不需要管理员）：
+
+```bash
+pnpm build:thumbnail          # 构建扩展并复制到 src-tauri/resources/
+pwsh -File scripts/register-thumbnail.ps1 `
+  -DllPath src-tauri/crates/model-thumb-shell/target/release/model_thumb_shell.dll
+```
+
+随后在软件里打开模型、调到满意角度、点「生成缩略图」，资源管理器里该文件就会显示这张图。
+
+**其他命令**：
+
+```bash
+pwsh -File scripts/register-thumbnail.ps1 -Status       # 逐项核对注册状态
+pwsh -File scripts/register-thumbnail.ps1 -Unregister   # 完全注销（不动任何默认打开程序）
+```
+
+**注意事项**：
+
+- 注册只写 `HKCU\Software\Classes`，不改系统级配置；扩展在**调用的宿主进程内**加载
+  （`DisableProcessIsolation`，这是 `HBITMAP` 能回传的前提，不是可选项）
+- **默认打开程序会影响显示**：Windows 会优先按文件的默认程序去找缩略图处理程序。
+  实测本机部分格式的默认程序是商店应用，此时把该扩展名在「打开方式」里改成 ModelViewer 即可
+- 生成后可能需要刷新目录（F5）才看到；模型文件改动后旧缩略图自动失效、回退默认图标
+- 从源码运行（不是安装包安装）时需要手动执行一次注册脚本
+
+## 版本（v1.1.0）
+
+> **当前版本 1.1.0**（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处同步；界面「关于」里的版本号由 vite 在构建期从 `package.json` 注入，不再硬编码）。
+>
+> **1.1.0 新增**：资源管理器**缩略图**（手动生成的 256×256 缓存图）与**预览窗格大图**，
+> 由一个随安装包分发的 275 KB Shell 扩展（`src-tauri/crates/model-thumb-shell`）提供，
+> 安装时自动注册、卸载时自动清理（见上方「资源管理器缩略图与预览扩展」与设计文档 §51）。
+> 这属于**新增功能**，因此按语义化版本升 minor 位（1.0.0 → 1.1.0）。
+>
 > 1.0.0 的判定依据：M0~M6 七项里程碑全部完成、装包验收四项通过、性能基准达标（10 万面 81 fps / 40 万面 74.7 fps）。
 > **端到端人工验收**（2026-12-11）：HDR 导入**可正常导入并显示**（实测导入 15.41 MB 的 `石林.hdr`，
 > 落盘为 `~/.model-viewer/app/env/石林-b598665e1be4df33.hdr`，按内容哈希命名以便复用）；
 > 截图导出**正常**（实测 3× 高清导出 4.34 MB / 8.26 MB 两张 PNG，由系统对话框选择保存位置）。
 > 两者与 36 MB / 97 万面模型的加载、视图与着色切换、keep-alive 切页往返一并验证通过，未发现缺陷。
-> **安装包已产出**：`src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe`（**14.75 MB**，
-> `FileVersion` / `ProductVersion` 均为 1.0.0，`LegalCopyright` 已填）。已装的 0.1.0 直接覆盖安装即可；
-> 两者 `identifier` 相同，不会并存两条卸载记录。
+> **安装包**：1.0.0 时为 `ModelViewer_1.0.0_x64-setup.exe`（14.75 MB）；1.1.0 为
+> `ModelViewer_1.1.0_x64-setup.exe`（**14.87 MB**，新增缩略图/预览扩展 DLL 约 275 KB）。
+> `FileVersion` / `ProductVersion` 随版本号同步，`LegalCopyright` 已填。旧版本直接覆盖安装即可；
+> 各版本 `identifier` 相同，不会并存多条卸载记录。
 >
 > **升级方式：手动覆盖安装**（当前**没有**自动更新通道，也没有代码签名——首次运行 Windows 会提示
 > "未知发布者"，属预期现象，点「更多信息 → 仍要运行」即可）。看到新版本时下载新安装包直接覆盖安装。
@@ -186,20 +273,28 @@ src/
 src-tauri/
   src/asset_scope.rs 格式判定、授权计划与受保护目录（纯逻辑 + 单测）
   src/commands/      按功能拆分的 Tauri 命令（全部 async + 日志）
+                      thumbnail.rs = 缩略图缓存写入/删除/统计
+  crates/
+    model-thumb-core/  缩略图缓存的共享契约（缓存键、元数据、新鲜度）——应用与 Shell 扩展共用
+    model-thumb-shell/ Windows 资源管理器缩略图扩展（IThumbnailProvider，只读缓存）
   migrations/        SQLite 迁移（append-only）
 tests/fixtures/      前后端共用的测试数据（格式嗅探向量）
 docs/设计文档.md      完整设计方案与接口契约
 assets/Icon.png      应用图标源图（2048×2048，透明背景）；改图标后跑 pnpm tauri icon assets/Icon.png（见设计文档 §32）
+scripts/register-thumbnail.ps1  注册/注销/查看资源管理器缩略图扩展（per-user，无需管理员）
 ```
 
 ## 已知限制
 
 - **Web 预览**：浏览器无法访问本地路径，因此不能按路径重新打开、没有目录授权与文件关联；多文件格式（glTF + `.bin` + 贴图、OBJ + `.mtl`）必须**一次全选**，否则外部资源会缺失。导入的 HDR/EXR 也只能当次会话有效（浏览器只给 blob，刷新即失效）。
+- **Linux 未经实机回归**（配置已就绪，见「环境要求 → Linux」）：本项目全部验收都在 Windows 上完成。Linux 首次运行有四处需实测：① asset 协议读本地模型——Linux 上 `convertFileSrc` 产出的是 `asset://localhost/...`（Windows 是 `http://asset.localhost/...`），WebKitGTK 对自定义协议 + fetch 的组合行为与 Windows 不同；② WebGL2 可用性（three r185 需要 WebGL2，WebKitGTK 过旧或驱动异常会起不来；NVIDIA 上可试 `WEBKIT_DISABLE_DMABUF_RENDERER=1`）；③ 单实例在纯 Wayland 下能否唤起已有窗口（依赖会话 D-Bus）；④ 后处理与 HDR 的帧率无基准数据。
+- **Linux 的 `ply` / `fbx` 无文件关联**：这两种格式在 IANA 与 freedesktop 的 MIME 库里都没有注册类型，`.desktop` 声明了也不会被系统识别，双击不会关联打开（其余五种正常）。Windows 不受影响（按扩展名注册）。
 - **FBX 的格式边界**（都来自 three 的加载器，不是本项目实现缺口，界面上会给中文说明）：FBX 6.x 及更早（`FileVersion < 7000`）**无法打开**；PBR / Stingray 材质不受支持（会回退为黏土材质）；多层贴图只保留第一层；部分贴图通道与图片格式会被跳过；Z-up 只认 `UpAxis === 2`（`UpAxisSign` 为负或 X-up 的文件需要手动切「模型轴向」）。
 - **两项已决定不做的功能**（不是 bug，见设计文档 §46.6）：
   ① FBX / OBJ / PLY / 3MF **没有字节级加载进度**，只显示资源级/不确定进度；
   ② **拖入目录不会自动展开**——一次只打开一个模型，请直接拖具体文件或用对话框选择。
 - 未实现的格式在界面上有明确标注，不会被静默忽略。
+- **资源管理器缩略图**：只有**手动点过「生成缩略图」**的模型才有缩略图，其余显示系统默认图标（这是刻意选择：渲染发生在用户看得见的应用里，Shell 扩展只读缓存）。此外 Windows 会优先按文件的**默认打开程序**去找缩略图处理程序，个别格式若默认程序是别的应用，需要改成 ModelViewer 才会显示；生成后可能需要刷新目录（F5）。
 
 ## 开发约定
 

@@ -24,6 +24,15 @@ src-tauri/gen/schemas
 public/draco
 public/basis
 
+# 资源管理器缩略图扩展的 DLL：由 scripts/build-thumbnail-shell.mjs 从 Rust crate
+# 构建后复制到这里，再被 tauri.conf.json 的 bundle.resources 打进安装包。
+# **不入库**：它是编译产物（250 KB 二进制），源码在 src-tauri/crates/model-thumb-shell。
+src-tauri/resources/model_thumb_shell.dll
+
+# DSH 沙箱 ACL 修复工具留下的备份（含本机绝对路径与用户 SID）。
+# 是**环境产物**，不是项目内容：换一台机器就无意义，且可能泄露本机目录结构。
+.acl-recovery/
+
 # 性能回归用的生成物（scripts/make-benchmark-model.mjs 产出，MB 级）
 benchmark-models
 

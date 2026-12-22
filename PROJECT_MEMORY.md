@@ -1395,6 +1395,235 @@ threejs-reference/
 1. **HDR/EXR 导入** —— 点「光照」面板「导入」，选 `assets\hdr\灯光室-1.hdr`。
 2. **截图导出** —— 点工具栏「截图」，选 2× 高清。
 两处都要弹系统文件对话框，DOM 探针点不了；**后端逻辑已有单测覆盖**（`commands::environment` 5 个、`commands::screenshot` 8 个），只是端到端交互未经人工验证。已请用户试，**用户尚未回复**，不得当成已验证。
+- [2026-12-11 08:57] [工作记录] HDR 导入与截图导出端到端验收通过（日志+落盘文件双证据：15.41MB HDR 带哈希落盘、3× 截图 4.13/7.87MB）；修正 README 过期表述，推送 81ec24a——项目全部完成 — model-viewer 第十七轮：HDR 导入与截图导出的端到端人工验收**通过并已记录**（`81ec24a`）。**项目至此全部完成。**
+
+【用户验证结果】用户回复"HDR 可正常导入与显示；截图也正常"。
+**我没有只听描述，而是从日志与落盘文件找到了直接证据**：
+
+**HDR 导入**：
+```
+store_environment_map 完成: 石林-b598665e1be4df33.hdr（16158151 字节，复用=false）
+```
+落盘 `~/.model-viewer/app/env/石林-b598665e1be4df33.hdr`，实测 **15.41 MB**（与原始文件一致）。文件名带内容哈希（fnv1a64），同一素材重复导入会命中 `复用=true` 不再拷一份。
+
+**截图导出**：
+```
+save_screenshot 完成: 飞机发动机2-20261211-085408@3x.png（4344022 字节）
+save_screenshot 完成: 飞机发动机2-20261211-085433@3x.png（8257339 字节）
+```
+两张 3× 高清图（base64 5,792,032 字符 → 4.13 MB；11,009,788 字符 → 7.87 MB）。
+**文件不在固定目录属正常**：保存路径由 `tauri-plugin-dialog` 的系统保存对话框决定（`commands/screenshot.rs` 只负责校验路径与写盘，见其头部注释"为什么需要一个 Rust 命令"）。
+
+【改动】`README.md` 两处：
+1. M6 标题「第 1~6 项已完成；第 7 项…仅剩装包验收」→ **「第 1~7 项全部完成」**（原文已过期：装包验收早已完成）。
+2. 版本段补入端到端验收结论（含上述实测数据）。
+
+【提交与推送】`81ec24a` `docs: 记录端到端人工验收通过（HDR 导入与截图导出）`；推送 `8a399b4..81ec24a`；重新 fetch 后本地 = `origin/main` = **`81ec24a`**；工作区**完全干净**。**累计 101 个提交入库。**
+
+【验证】`cargo test` **65 passed**、`pnpm test` **595/595**（51 文件）、`diagnose-sfc` 15/15。
+
+【项目最终状态：没有已知缺陷、没有待办、没有未验证的功能路径】
+- **所有功能端到端验证过**：七种格式加载（含 FBX 边界）、36 MB / 97 万面模型 75 fps、视图与着色切换、keep-alive 切页往返、HDR 导入与显示、截图导出、WebGL 上下文丢失恢复、低性能模式切换。
+- **技术债清空**：CSP、受保护目录扩清单、日志轮转与脱敏、`granted_dirs` 死表删除、体积优化（安装包 14.75 MB / exe 17.40 MB）、ViewerEngine 拆分（1493→1238 行）。
+- **测试基线**：Rust **65** + 前端 **595**（51 文件），clippy 干净。
+- **合规**：MIT 许可四处齐备；不做代码签名（用户决定，README 写明"未知发布者"是预期）。
+- [2026-12-11 09:17] [工作记录] model-viewer Linux 可用性审计结论（静态审计，未实机验证） — 问题：「现在项目可以在 Linux 上使用吗？」只做代码/配置静态审计，**未在 Linux 实机构建或运行**（本机 WSL 访问被拒 E_ACCESSDENIED），结论分两层：
+
+【现在就能用】① Web 预览模式：`pnpm install && pnpm build:web` 后静态托管 dist/，平台差异全封在 src/platform/（web.js 分支与宿主 OS 无关）；限制见 README「已知限制」：不能按路径重开、无目录授权与文件关联、导入 HDR 仅当次会话、多文件格式必须一次全选。② release 二进制不经打包也能在 Linux 运行（只是没有安装包与文件关联）。
+
+【已 Linux 就绪的证据】Rust 侧唯一 Windows 分支都在 `#[cfg(windows)]` 内且均有 `#[cfg(not(windows))]` 对侧实现（asset_scope.rs normalize_for_compare / paths.rs 测试 / app_state.rs 测试路径构造器 p()）；Unix 断言是真的（/etc /usr /home 保护、file:/// 保留前导斜杠）；路径统一 `dirs::home_dir()` 不用 `~`；Cargo.lock 已解析出 gtk 0.18 / webkit2gtk 2.0.2 / soup3 0.5 / zbus 5.19（单实例插件 Linux 走 D-Bus），构建图非 Windows 专属；SQLite 为 `sqlx/sqlite → libsqlite3-sys/bundled`（源码内嵌编译，**不需要系统 libsqlite3-dev**，只需 cc）；pnpm-lock 里 esbuild/rollup/rolldown/tauri-cli 的 linux-x64 可选依赖齐备。
+
+【确认的缺口（配置事实）】① `src-tauri/tauri.conf.json` `bundle.targets: ["nsis"]` 写死：Tauri bundler 会把请求 target 与平台原生类型（deb/rpm/appimage/pacman）求交集，NSIS 被过滤 → Linux 上 `tauri build` **bundle 为空**（二进制仍会编译），必须 `--bundles deb,appimage` 或改配置。② `fileAssociations` 未填 `mimeType`，而 Linux 的 .desktop 靠 `MimeType=` 注册双击打开 → 文件关联在 Linux 不生效（设计文档 §1130 的有意取舍：一个 mimeType 只能描述一种格式）；`bundle.windows.nsis` 段在 Linux 被忽略。③ `open_request.rs` 只剥 `file://` 前缀、**不百分号解码**，Linux 文件管理器给 URL 形式，带空格/中文路径会解析失败（设计文档 §1143 已登记为已知限制）。④ 无 .github/ CI，无 Linux 回归记录；README 环境要求只写 Windows/WebView2/stable-msvc，设计文档 §546 写明「macOS/Linux 需各自回归」。
+
+风险点（均未实机验证）：libwebkit2gtk-4.1-dev（Ubuntu 22.04+/Debian 12+）、libgtk-3-dev、librsvg2-dev、libssl-dev、pkg-config、build-essential；Linux 上 convertFileSrc 产出 `asset://localhost/...`（Windows 是 `http://asset.localhost/...`），WebKitGTK 对自定义协议 + fetch 的行为是最大不确定项，须验证 GLB/OBJ+MTL/HDR；three r185 需 WebGL2，WebKitGTK 版本/驱动不足会起不来，NVIDIA 可用 WEBKIT_DISABLE_DMABUF_RENDERER=1 规避；单实例在纯 Wayland 下需实测二次启动转交。
+- [2026-12-11 09:38] [工作记录] model-viewer Linux 落地实现（配置+解码+文档，未经实机验证） — 落实 Linux 支持的三个必须项已完成（代码/配置层；**本机无 Linux 环境，WSL 报 E_ACCESSDENIED、docker shim 起不来，故未经任何 Linux 实机验证**）：
+
+1. **新增 `src-tauri/tauri.linux.conf.json`**：`bundle.targets: ["deb","appimage"]` + 按扩展名拆出 7 条 `fileAssociations` 各带 `mimeType`。Tauri 在 Linux 上把它与主配置做 JSON Merge Patch 合并（已在 CLI 原生模块 `cli.win32-x64-msvc.node` 的字节串里确认支持读该文件名），**主配置 `targets: ["nsis"]` 未改**，Windows 行为不受影响。
+   - 关键理由：bundler 会把请求的 target 与本平台原生类型求交集，主配置写死的 `nsis` 在 Linux 上被过滤 → 一个包都不产出（`tauri build --bundles deb` 在 Windows 上直接报 `invalid value 'deb' ... [possible values: msi, nsis]`，exit 2，实证了过滤行为）。
+2. **`src-tauri/src/open_request.rs` 新增 `percent_decode`**：`file://` URL → 本地路径。三个刻意取舍：只解 `%XX`、**不把 `+` 当空格**（`+` 是 x-www-form-urlencoded 约定，文件 URL 里是合法文件名字符，按表单语义解会打开错文件）；非法转义（`%zz`、结尾单个 `%`）原样保留而非报错，宁可带着 `%` 找文件也不让双击直接失败；`file://localhost/…` 的主机段被吃掉，`file:///E:/x` 仍去掉盘符前斜杠。返回 `Cow<'_, str>`，纯路径不额外分配。
+3. **文档**：README 新增「Linux」节（Ubuntu/Fedora/Arch 系统依赖、构建命令、SQLite 走 `sqlx/sqlite` 的 `bundled` 无需 `libsqlite3-dev`）；「已知限制」补两条（Linux 未经实机回归的四处待测项、ply/fbx 无关联）。设计文档 §27.2 第 5 条原写「不实现百分号解码」已**显式改写**为已实现并说明理由；§13 目标平台行补状态。引用章节号已逐个核对真实标题（§13/§27/§27.2/§29.4.1/§29.4.6/§31–§35/§42/§46.6 全部有效）。
+
+**验证（仅 Windows）**：`cargo test` **70 passed**（原 65 + 6 个新解码用例覆盖 %20/中文/中文+空格/`+` 不当空格/非法转义/localhost/Windows 盘符）、`pnpm test` **595/595**（51 文件）、`cargo clippy --all-targets` 零警告、配置值对 schema 校验通过（deb/appimage 在允许列表、mimeType 合法属性、role: Viewer 合法、主配置 targets 仍为 nsis）。**未重新打包 NSIS**。
+- [2026-12-11 09:49] [工作记录] 发现并启动麒麟 VMware 虚拟机，卡在 guest 凭证（禁止匿名客户机操作） — 本机存在可用的 Linux 实机测试环境（此前"无 Linux 环境"的结论需修正为"无 WSL/Docker，但有 VMware 麒麟虚拟机"）：
+
+- **VM 路径**：`G:\.cache\Vmware\kylin\kylin.vmx`（读自 `%APPDATA%\VMware\preferences.ini` 的 `pref.ws.session.window0.tab1.file`）。
+- **规格**（读自 vmx）：`numvcpus=8`、`memsize=16384`(16GB)、`ethernet0.connectionType=nat`、`guestOS=other5xlinux`。VMnet8=192.168.137.1（NAT）、VMnet1=192.168.161.1（仅主机）。
+- **ISO 线索**：`G:\...\ISO\Kylin-Desktop-V10-SP1-2503-HWE-Release-20250430-X86_64.iso`（另有一个 2403 版本）。即 x86_64 + HWE + 2503。
+- **已执行**：用 `vmrun start` 开机成功（vmware-vmx PID 32224，占 8.4GB 内存），`vmrun checkToolsState` 返回 `running`，**VM 当前处于开机状态**（本轮结束时未关机）。控制台窗口已用 `vmware.exe -ud <vmx>` 打开。
+- **受阻**：`vmrun runScriptInGuest` 与 `captureScreen` 均失败——`Error: Invalid user name or password for the guest OS` 与 `此虚拟机不允许执行匿名客户机操作。必须先调用 VixVM_LoginInGuest`。**VM 被配置为禁止匿名客户机操作，必须提供麒麟用户名+密码才能执行任何 guest 命令或截图**。我没有猜到也没有尝试任何密码，已把两种选项交给用户（告知凭证 / 自己跑 `dpkg -l | grep -i webkit2gtk; apt-cache policy libwebkit2gtk-4.1-0` 贴输出）。
+- 注意：VM 目录内有 `vmware-vmx.dmp`（崩溃转储），编 Rust 时需给主机留内存余量。
+- 工具位置：`vmrun.exe` 在 `C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe`。
+
+**尚未得到任何麒麟内部的实测数据**（WebKitGTK 版本、glibc、apt 可得的 4.1 包）——这些是下一步的第一个动作，不要当作已知事实。
+- [2026-12-11 09:54] [工作记录] 麒麟 V10 SP1 实测确认：无 WebKitGTK 4.1、无 soup3，跑不了 Tauri 2 桌面版 — 在 VMware 麒麟虚拟机内完成实测（凭证由用户提供，不记录；过程：脚本经 `CopyFileFromHostToGuest` 送到 `/tmp`，执行后重定向到文件，再 `CopyFileFromGuestToHost` 取回——**`runScriptInGuest` 不回传 stdout**）。
+
+**麒麟环境实测值（全部为真实命令输出，非推断）**：
+- 系统：`PRETTY_NAME="Kylin V10 SP1"`，`VERSION_ID=v10`，kernel `5.10.0-28-generic`，x86_64
+- glibc：`ldd (Ubuntu GLIBC 2.31-0kylin9.2k0.6) 2.31`
+- WebKitGTK：**只有 `libwebkit2gtk-4.0-37:amd64 2.38.6-0kylin0.20.04.1k0.2`**
+- `libwebkit2gtk-4.1-0`：**`Installed: (none)`、`Candidate: (none)`**
+- `apt-cache search webkit2gtk` 只返回 4.0 系列（`4.0-37`、`4.0-37-gtk2`、`4.0-dev`、`4.0-doc`、`webkit2gtk-driver`）——**整个源无 4.1**
+- 源：全部为 `archive.kylinos.cn/kylin/KYLIN-ALL 10.1-kylin*` 各分支 + `archive2.kylinos.cn` partner 源
+- libsoup：**只有 2.4**（`libsoup2.4-1 2.70.0`）——**无 soup3**（Tauri 2 需要 soup3）
+- GTK3：`libgtk-3-0 3.24.23-1kylin2k18.16`（满足）
+- 构建工具：`build-essential` / `pkg-config` **未安装**（计数 0）
+- Rust / Node：`rustc` `cargo` `node` `npm` `pnpm` **全部不存在**
+- GPU：`VMware SVGA II Adapter`（虚拟显卡，WebGL 走软件渲染，帧率无参考价值）
+
+**结论：麒麟 V10 SP1 不满足 Tauri 2 桌面版的运行前提**（缺 4.1 + 缺 soup3，且源里不可得），属麒麟侧依赖缺口而非本项目缺陷。可覆盖的只有：`asset://localhost` 协议行为、D-Bus 单实例、Unix 受保护目录判据、`file://` 中文/空格解码；**无法覆盖**：应用真正启动、WebGL2 真实性能。
+
+**替代方案（按性价比）**：① 麒麟上跑 `pnpm build:web` 的 Web 预览版（不需要任何 Tauri 依赖，能验前端/Three.js/UI/中文）；② 另建 Ubuntu 22.04 VM（`libwebkit2gtk-4.1-dev` 在标准源里）做桌面版主线回归；③ CI `ubuntu-22.04`。麒麟结束后 VM 仍处于开机状态，是否关机待用户决定。
+- [2026-12-11 10:03] [工作记录] Linux 需求搁置：麒麟 VM 已关机，改动保留在工作区未提交 — 用户决定**搁置 Linux 需求**（2026-12-11），并要求：① 麒麟虚拟机已用 `vmrun stop <vmx> soft` 正常关机，已确认 `Total running VMs: 0`、无 `vmware-vmx` 进程；② 本轮为 Linux 做的未提交改动**保留在工作区，不提交也不回退**（用户明确选择"保留在工作区，先不动"）。
+
+**工作区当前状态**（相对 `81ec24a`，未提交）：
+- `M README.md`（新增「环境要求 → Linux」节 + 「已知限制」两条）
+- `M docs/设计文档.md`（§27.2 第 5 条改写为已实现百分号解码；§13 目标平台状态）
+- `M src-tauri/src/open_request.rs`（`percent_decode` + 6 个新测试）
+- `?? src-tauri/tauri.linux.conf.json`（Linux 打包目标 deb/appimage + 7 条带 mimeType 的 association）
+- `?? .acl-recovery/`（ACL 修复的回滚备份，**未入库，勿删**，含 `acl-backup-*.json` 与还原用 `.ps1`）
+- `M PROJECT_MEMORY.md`（记忆系统自动维护）
+
+**这些改动对 Windows 完全惰性**：`tauri.linux.conf.json` 只在 Linux 构建时合并；`open_request.rs` 的非 `file://` 纯路径分支原样返回；文档改动不影响行为。验证基线：`cargo test` 70 passed、`pnpm test` 595/595、clippy 零警告。
+
+**日后两个入口**：想接着做 → 从 README「环境要求 → Linux」看起（结论：麒麟 V10 SP1 跑不了 Tauri 2，需 Ubuntu 22.04 或 CI）；想彻底放弃 → `git checkout -- README.md docs/设计文档.md src-tauri/src/open_request.rs` 并删除 `src-tauri/tauri.linux.conf.json`。
+
+**注意**：Linux 支持**仍未经过任何实机运行验证**，不得在将来当作已完成或已验证的功能描述。
+- [2026-12-22 09:46] [工作记录] 资源管理器缩略图需求：仅完成只读可行性分析，未改代码 — 用户询问"能否给每个模型生成缩略图并在 Windows 资源管理器显示缩略图"，明确要求先分析不要动手（2026-12-22）。只读分析结论：
+1) 现状不支持：仅有手动「截图导出 PNG」（ViewerEngine.captureImage + save_screenshot），依赖用户可见画布/当前视角/着色；无任何 IThumbnailProvider / shellex / 缓存字段；Cargo.toml 无 Shell 扩展 DLL 目标，build.rs 仅 tauri_build::build()；tauri.conf.json 的 fileAssociations 只注册打开方式，不生成缩略图扩展注册。
+2) 需求可实现，但属于 Windows Shell 扩展（64 位 COM IThumbnailProvider，注册 HKCR\CLSID\{...}\InprocServer32 并在扩展名或 ProgId 的 shellex\{e357fccd-a995-4576-b01f-234630154e96} 挂载）；Explorer 不会因为目录/缓存里多一张 PNG 就显示缩略图。
+3) 推荐架构 B：轻量 Shell DLL（只读缓存 PNG→HBITMAP；未命中交给后台渲染服务并短超时回退系统图标）+ 后台渲染服务（复用隐藏窗口 WebView2/Three.js 按标准视角出图，不能把 WebView2/Three.js 塞进 Explorer 进程）+ 应用数据目录缩略图缓存。替代：C=仅应用打开时离线预生成（最简单但从未打开过的模型无缩略图，不满足"每个模型"）。
+4) 主要约束/风险：asset 授权只在当前进程内存有效，缩略图服务需另行界定只读边界；多文件格式(.gltf/.obj)外部依赖缺失/变化与缓存失效；大文件/损坏文件需硬超时与体积上限绝不阻塞 Explorer；目录批量并发需队列去重；Explorer ThumbCache 会缓存失败/旧图标；未签名 Shell DLL + NSIS 安装/卸载需写系统注册表（项目目录外改动须用户确认）；Linux/macOS 需另做。
+5) 本次未运行构建/测试（未改代码），只验证了本机注册表现状。
+后续：等用户回答范围（能否接受按需逐张生成）、是否愿意引导切换 7 种扩展名默认打开程序、缓存与只读边界、是否做 IPreviewHandler、缩略图风格（统一等轴测/影棚光/背景）后，建议先做 M1 最小 IThumbnailProvider DLL 技术验证，再决定是否走完整 B 方案。
+- [2026-12-22 11:04] [工作记录] 实现手动生成资源管理器缩略图（Windows Shell 扩展），真机端到端通过 — 用户方案定案为「手动触发 + DLL 只读缓存」（不是自动渲染）：打开模型→调到满意角度→点工具栏「生成缩略图」→以当前视角渲染 256×256 正方形 PNG 存缓存→Windows 资源管理器经 Shell 扩展显示。
+
+已交付（全部真机验证过，非推断）：
+1) 共享契约 crate `src-tauri/crates/model-thumb-core`（265 行，12 例单测）：缓存目录 `<home>/.model-viewer/app/thumbs`；缓存键 = 模型路径**归一化后**的 FNV-1a 64（去 `\\?\` 前缀、`\`→`/`、全小写）；元数据同名 `.json`（schemaVersion/sourcePath/sourceSizeBytes/sourceModifiedMs/generatedAtMs/imagePx），大小或修改时间任一不符即过期。
+2) 应用侧 `src-tauri/src/commands/thumbnail.rs`（516 行，9 例单测）：`save_model_thumbnail` / `delete_model_thumbnail` / `thumbnail_cache_stats`，async + spawn_blocking + 日志（只记末段文件名）。强制正方形（直解 IHDR）、先写 PNG 再写 JSON（JSON 失败则删 PNG 防孤儿）。
+3) 前端 `src/core/thumbnail.js`（125 行，12 例单测）：`fitIntoSquare` 用 **contain** 把视口铺到正方形（cover 会裁掉模型头尾），留边色取当前视口背景；`captureImage` 必须与点击同一个同步任务（无 preserveDrawingBuffer）。Web 预览禁用按钮并说明原因。
+4) Shell 扩展 `src-tauri/crates/model-thumb-shell`（com.rs 401 + cache.rs 309，13 例单测）：IThumbnailProvider + IInitializeWithFile + IClassFactory，只导出 DllGetClassObject/DllCanUnloadNow（.def PRIVATE），release 256 KB。
+5) `scripts/register-thumbnail.ps1`（215 行，per-user 无需管理员）：CLSID/InprocServer32/ThreadingModel=Apartment + **DisableProcessIsolation=1**，7 个扩展名 shellex + Tauri ProgId `三维模型文件` 同一 IID + Approved 登记；支持 -Status / -Unregister。
+
+验证：pnpm test 607/607；cargo test 79/79（主程序）+ 12（core）+ 13 lib/7 集成（shell）；端到端 `tests/shell_probe.rs` 4/4（COM 直连命中、无缓存失败、过期失效、BindToHandler 解析到本扩展并出图）；`IShellItemImageFactory` 对真实 .glb **出图成功**；`tests/controlled_probe.rs` 用无人占用临时扩展名复现成功（排除"只有 .glb 特殊"）；`tests/dib_probe.rs` 实测 256×256/32bpp/bmBits 非空。文档见设计文档 §51、README 新增「资源管理器缩略图」两节。
+- [2026-12-22 11:13] [工作记录] 缩略图扩展已集成进 NSIS 安装包，安装自动注册/卸载自动清理（真机验证） — 把资源管理器缩略图扩展集成进安装包（此前只靠手动脚本），**真机静默安装/卸载全流程已实测通过**。
+
+改动：
+1) `scripts/build-thumbnail-shell.mjs`（新增）：构建 `src-tauri/crates/model-thumb-shell` 的 release DLL 并复制到 `src-tauri/resources/model_thumb_shell.dll`；**非 Windows 平台直接跳过**（不能让 `pnpm build` 在 Linux/macOS 因缺 MSVC 而失败；扩展本身也无意义）。挂在 `pnpm build` 前，另有 `pnpm build:thumbnail` 单独入口。
+   注意点：Windows 上 Node `spawnSync('cargo', ...)` 需 `shell: true` 才能找到 cargo.exe（PATHEXT 不参与 spawn 解析）。
+2) `tauri.conf.json`：`bundle.resources` 用 map 形式 `{"resources/model_thumb_shell.dll": "model_thumb_shell.dll"}` 映射到安装目录根；`bundle.windows.nsis.installerHooks` 指向 `windows/thumbnail-hooks.nsh`。
+3) `src-tauri/windows/thumbnail-hooks.nsh`（新增）：`NSIS_HOOK_POSTINSTALL` 写 CLSID/InprocServer32(ThreadingModel=Apartment)/DisableProcessIsolation=1 + 7 个扩展名 shellex + ProgId `三维模型文件` shellex + Approved；`NSIS_HOOK_POSTUNINSTALL` 全清。统一写 `SHCTX`（与 Tauri 写文件关联同一个根），避免"关联在 A、扩展在 B"。
+4) `.gitignore` 忽略 `src-tauri/resources/model_thumb_shell.dll`（编译产物，源码在 crate 里）。
+5) README 与设计文档 §51.9 改为"安装包无需额外操作"，原 §51.9 边界项顺延为 §51.10。
+
+两个刻意决策：POSTINSTALL **先判断 DLL 存在**再注册（注册指向不存在文件的 CLSID 只会让资源管理器反复失败）；POSTUNINSTALL **无条件清注册**（卸载时 DLL 可能已删，按文件存在与否决定清理会留永久残留）。
+
+验证（2026-12-22 实测，非推断）：先手动注销模拟全新机器 → 静默装包 → DLL 落在 `D:\Programs\ModelViewer\` 且注册表四项齐备 → 用**已安装的 DLL** 跑 `cargo test --test shell_probe` 4/4 通过、`IShellItemImageFactory` 对真实 .glb 出图成功 → 静默卸载后 CLSID/扩展名/ProgId/Approved **零残留**、安装目录已删 → 重装恢复。安装包 14.86 MB（DLL 250 KB）。回归：pnpm test 607/607、cargo test 79/79、shell crate 13+7 例全通过。
+- [2026-12-22 11:25] [工作记录] 实现资源管理器预览窗格大图（IPreviewHandler），双 CLSID 共用一个 DLL 并随安装包注册 — 实现资源管理器「预览窗格」大图（`IPreviewHandler`），复用已有缩略图缓存与同一个 DLL，并已随安装包注册。真机端到端通过。
+
+交付：
+1) `src-tauri/crates/model-thumb-shell/src/preview.rs`（约 520 行）：`IPreviewHandler` + `IInitializeWithFile` + `IClassFactory`。在宿主给的父窗口里建 `WS_CHILD` 子窗口（子窗口能自己收 `WM_PAINT`，不依赖宿主转投消息）；GDI+ 绘制按**短边铺满+居中**；无缓存时画提示文字而非返回失败（返回失败会让 Explorer 显示"无法预览"，提示文案更能指导用户）；`TranslateAccelerator` 刻意返回失败（不吞 F5/方向键）；图片路径以 `Box<String>` 裸指针挂 `GWLP_USERDATA`。
+2) `lib.rs` 新增 `CLSID_PREVIEW_HANDLER` = `{4A8C2F91-3D57-4C0A-B2E4-619F8D35C072}`、`IID_PREVIEW_HANDLER_STRING` = `{8895B1C6-...}`、`clsid_to_string`；测试断言两个 CLSID 与两个 IID 必须互不相同。
+3) `com.rs` 的 `DllGetClassObject` 按 CLSID 分派到缩略图或预览的类工厂。**必须用两个 CLSID**：Explorer 按不同 IID 分别去 shellex 查找，同一 CLSID 无法同时满足（一个对象只能 QI 到对应接口）。
+4) `tests/preview_probe.rs`：从注册表 `CoCreateInstance` → 建真实宿主窗口 → `Initialize`/`SetWindow`/`SetRect`/`DoPreview` → `EnumChildWindows` 确认子窗口 → `PrintWindow` 抓像素验颜色数 → `Unload`。
+5) 注册脚本与 NSIS 钩子同时注册/清理两个 CLSID（每个 CLSID 都带 `DisableProcessIsolation=1`）；`-Status` 分别核对。
+6) `windows` crate 新增 feature：`Win32_UI_WindowsAndMessaging`、`Win32_UI_Input_KeyboardAndMouse`、`Win32_System_LibraryLoader`、`Win32_Storage_Xps`。
+
+验证（真机 Windows 11 26200）：shell crate **23 例全通过**（15 lib + 1 controlled + 1 dib + 2 preview + 4 shell_probe）；已安装 DLL 的预览 e2e 抓到 **89 种颜色**（证明真画了图，非空底色）；无缓存场景仍建窗口显示提示；静默装包后两个 CLSID 都指向 `D:\Programs\ModelViewer\model_thumb_shell.dll` 且 `.glb` 的两个 IID 均已挂载；安装包 14.87 MB、DLL 275 KB；回归 pnpm test 607/607、cargo test 79/79、core crate 12/12。
+
+未验证：没在真实资源管理器窗口里人工确认两个入口的观感（e2e 覆盖接口/子窗口/像素，不覆盖"用户在 Explorer 里看到什么"）。预览窗格显示的是缩略图放大，会比原图模糊（与"手动生成缩略图"的设计一致，不做第二次渲染）；背景固定深色不跟随主题。
+- [2026-12-22 11:31] [工作记录] 版本号提升到 1.1.0（三处声明 + Cargo.lock 自动跟随），安装包与 exe 元数据均已核对 — 把软件版本号从 **1.0.0 → 1.1.0**（语义化版本：本轮新增缩略图 + 预览窗格两项**功能**，无破坏性变更，故升 minor）。
+
+改动的四处（三处声明 + 一处自动跟随）：
+- `package.json` → `"version": "1.1.0"`（界面「关于」的版本号由 vite 构建期注入 `__APP_VERSION__`，来源就是这里，不需要另改代码）
+- `src-tauri/tauri.conf.json` → `"version": "1.1.0"`（决定安装包与 exe 的 FileVersion/ProductVersion）
+- `src-tauri/Cargo.toml` → `[package] version = "1.1.0"`
+- `src-tauri/Cargo.lock` 中 `model-viewer` 由 `cargo check` **自动**跟随为 1.1.0（不手改）
+
+**有意不动的两处**：
+1. 内部 crate `model-thumb-core` / `model-thumb-shell` 保持 `version = "1.0.0"` —— 随主程序分发、不进用户可见版本线，单独升只会让两套数字产生无意义耦合。
+2. README「收尾状态」段与设计文档 §50 里残留的 `1.0.0` 是**当时的事实**（那时产出的确实是 1.0.0 的包），回改会让版本演进史失真。
+
+文档：README 版本段改为 v1.1.0 并补"1.1.0 新增"说明；设计文档新增 §52「版本号提升到 1.1.0」，记录改法、为什么是 minor、以及验证结果。
+
+验证（真机实测）：
+- 三处声明同步 + Cargo.lock 已跟随；
+- `pnpm test` 607/607、`cargo test` 79/79；
+- `dist/assets/Settings-*.js` 实测**含 1.1.0**（证明版本注入生效并进了最终产物，不是只改了源文件）；
+- `release/model-viewer.exe` 与 `ModelViewer_1.1.0_x64-setup.exe` 的 FileVersion/ProductVersion 均为 **1.1.0**；
+- 安装包 14.87 MB；静默安装后已安装 exe 版本 1.1.0、控制面板卸载项显示 `ModelViewer 1.1.0`、缩略图与预览两个 Shell 扩展 CLSID 仍指向新 DLL。
+- 注意：`bundle/nsis/` 现同存 0.1.0 / 1.0.0 / 1.1.0 三个包，旧包是历史产物、不影响安装，装新版用 1.1.0。
+
+未做：代码签名（既定决定，首次运行仍提示"未知发布者"）；未重跑扩展的 4 个真机 e2e 套件（版本号不影响功能逻辑），但安装后已确认两个 CLSID 注册正确。
+- [2026-12-22 11:46] [工作记录] 修复缩略图上下黑边（正方形取景）与预览图不更新（直接写 Explorer 缩略图缓存） — 修复用户实测反馈的两个缩略图缺陷（均已真机验证）。
+
+## 一、缩略图上下黑边 → 改正方形取景
+
+根因：`captureImage` 截的是**宽视口**（如 3440×1440），再按 contain 等比塞进 256×256 正方形；宽图只能按宽铺满，上下必然留出背景色条，比例越宽边越厚。
+
+修法（`src/core/three/ViewerEngine.js` + `src/views/Viewer.vue`）：`captureImage` 新增 `square` 选项，改为**换正方形视锥重渲一帧**——临时 `camera.aspect = 1`、渲染尺寸取短边，出图本身即正方形，`composeSquarePng` 只做尺寸归一（`dx/dy = 0`）；`finally` 里还原 aspect、清 `lastResizeKey`（`handleResize` 有尺寸短路，不清就还原不了）再重绘。
+
+关键判断：**不能靠"截宽图再裁/再缩放"**——裁两侧会切掉模型头尾，缩放成正方形会横向压扁。只有换视锥才能既保持比例又铺满。
+
+## 二、重新生成后预览图不更新 → 必须直接写 Explorer 缩略图缓存
+
+先做了完整**否定实验**（`tests/bust_probe.rs`，已标 `#[ignore]` 留作证据），全部无效：
+`SHCNE_UPDATEITEM` / `+SHCNF_FLUSH` / 等待 1.5s / 换请求尺寸 96 / `SHCNE_UPDATEDIR`（父目录）/ `SHCNE_ASSOCCHANGED` —— 都仍返回旧图；而**换一个全新文件路径就能拿到新图**（证明扩展侧无辜）。
+
+根因：Explorer 的 ThumbCache 以「源文件路径 + 修改时间 + 大小」为键，我们只改应用缓存目录里的 PNG，**源模型一个字节没动**，所以它永远认为旧图有效。而"改源文件时间戳"与「绝不改动用户模型目录」的硬约束直接冲突。
+
+正解（`src-tauri/src/commands/thumbnail.rs`）：`IThumbnailStreamCache::SetThumbnailStream` —— Shell 提供的直接往缩略图缓存写记录的接口。CLSID `{CBE0FED3-4B91-4E90-8354-8A8C84EC6872}`（`windows` crate 里常量名叫 `ThumbnailStreamCache`，与接口名近似极易看混）。配套把 `save_blocking` 拆出 `save_decoded_blocking`，让命令层**只解码一次 base64**，同一份 PNG 字节既落盘又写 Shell 缓存。`Cargo.toml` 新增 `windows = "0.61"`（与 Tauri 间接依赖同版本）。
+
+## 验证（真机 Windows 11 26200）
+
+- `push_cache_probe.rs`：两张纯色 fixture，写 Shell 缓存后橙色 (220,120,60) → 蓝色 (30,90,200) ✅
+- `real_model_probe.rs`：**真实 `飞机发动机.glb`（中文路径、35.9 MB）** 走同一链路，同样取到新图 ✅
+- `ViewerEngine.capture.test.js`（新增 6 例源码守卫）：钉住"square 分支必须改 aspect / 必须还原 / 必须清 lastResizeKey"
+- `thumbnail.test.js`（+1 例）：正方形输入不留任何边（黑边回归）
+- 回归：`pnpm test` **614/614**（53 文件）、`cargo test` **79/79**、扩展 crate 24 例通过 + 1 ignored、core crate 12/12，零警告；已重打包安装（14.87 MB，FileVersion 1.1.0）
+
+删除 `refresh_probe.rs`（测的是已被否定的旧方案）。
+
+## 未验证
+
+- 未在真实 Explorer 界面上人工确认观感（自动化只到"Shell 取到新图"这一层，到不了"屏幕上是新图"）。
+- 黑边修复改变了取景方式，模型可能比之前显得更"满"，是否符合预期需用户看过判断。
+- 已有旧缩略图不会自动重算，需重新点一次「生成缩略图」才变成无黑边版本。
+- [2026-12-22 12:39] [工作记录] 修复"正在打开"提示滞留（删多余 toast）与预览图不更新（Shell 缓存键含尺寸，需逐档位写入） — 修复用户第二轮反馈的两个问题（均已真机验证）。
+
+## 一、"正在打开"提示很久才消失 → 删除多余 toast
+
+**根因**：加载过程本来就有 `LoadingOverlay`（带文件名、进度百分比、取消按钮，见 `Viewer.vue` 模板 `v-if="model.isLoading"`）；而 `consumeStartupOpen` 里那条 `ElMessage.info('正在打开：…')` 是**固定 3 秒的重复提示**，与大模型的实际加载时长不同步——加载十几秒时 toast 早已消失（看起来"提示没了但模型没出来"），或模型已上屏而 toast 还挂着。两种都像程序卡住。
+
+**修法**：直接删除该 toast，进度与反馈全部交给 `LoadingOverlay`。中途我曾改成 `duration: 0` + `finally` 里手动 close，后来发现根本不需要第二条提示，遂删除。
+
+**排查过程（避免以后再走弯路）**：日志停在 `allow_asset_paths 完成` 之后没有任何加载记录，进程 CPU 仅 0.1~0.3s、内存 32MB，一开始怀疑「启动打开链路断了」。用 `PrintWindow` 截图直接看窗口才确认：**模型其实已正常加载**（导弹车 116,854 面、68 FPS）。教训：低 CPU + 日志静默**不等于没加载**，先截图看界面再下结论。
+
+## 二、"更新预览图不起作用"（第二轮）→ Shell 缓存键包含尺寸
+
+上一轮修复（`IThumbnailStreamCache::SetThumbnailStream`）发布后用户仍反馈不生效。复查发现 `real_model_probe.rs` 是**通过**的，但它只测 **256×256**；用户在资源管理器里看的是 **96（大图标）**。
+
+用 `size_probe.rs` 定案——先让全部尺寸缓存"橙色"，**只按 256 写一次蓝色**再逐尺寸取回：
+
+| 请求尺寸 | 结果 |
+|---|---|
+| 16 / 32 / 48 / 64 / 96 | **仍是旧图** |
+| 256 | 新图 |
+| 512 | 取不到（超出源图尺寸，正常） |
+
+**结论**：Shell 缩略图缓存的键**包含尺寸**，每种尺寸是独立的一条记录。只更新 256 时按 96 请求的用户仍看到旧图。
+
+**修法**（`src-tauri/src/commands/thumbnail.rs`）：新增 `SHELL_CACHE_SIZES = [16, 32, 48, 64, 96, 256]`，逐尺寸各写一条；每轮先 `stream.Seek(0, STREAM_SEEK_SET)` 复位（上一轮 `SetThumbnailStream` 已把流读到末尾）。不写 512+：源图只有 256，实测超出源尺寸时 Shell 返回空/黑。全部尺寸都失败才算写缓存失败，部分成功仍保留（能让部分视图刷新）。
+
+## 验证
+
+- `size_probe.rs`：定位"尺寸是缓存键"这一事实
+- `multi_size_probe.rs`：①尺寸清单必须覆盖资源管理器全部图标档位（16/32/48/96/256），漏一个就失败；②逐尺寸写入后全部变新
+- `real_model_multi_size_probe.rs`：**真实 `导弹车.glb`** 上 16/32/48/64/96/256 **全部档位**都拿到新图；测试前后**备份并还原**用户缓存（`e61d…` 恢复为原图 86828 字节），7 个真实模型缩略图完好
+- 回归：`pnpm test` 614/614（53 文件）、`cargo test` 79/79、扩展 crate 全部通过（1 ignored = 否定实验证据），已重打包安装（1.1.0，12:38:34）
+
+## 未验证
+
+未在真实资源管理器界面人工确认（自动化只到"Shell 对每个尺寸都返回新图"这一层）。若仍不生效，需用户告知当时的**视图大小档位**与是否按过 F5，以区分"尺寸没覆盖"还是"界面刷新时机"。
 
 ## 经验教训 Lessons Learned
 
@@ -2913,6 +3142,207 @@ HDR 导入与截图导出需要系统文件对话框，DOM 探针点不了。
 **规则**：单测覆盖 ≠ 端到端验证。两类证据要分开陈述，别让读者误以为已经完整验证。
 
 【适用范围】所有需要写高质量 commit message 的场合；【1】【2】适用于每次提交；【5】适用于任何"分层验证"的汇报。
+- [2026-12-11 08:57] [经验教训] 用户说"能用了"也要找日志+落盘文件双证据；找不到产出文件先查保存机制（对话框自选路径）；里程碑标题里的进度括注最易过期，验证通过时顺手修 — 本轮（第十七轮，用户报告两项验证通过）的经验：
+
+【1｜用户说"能用了"，仍要去找可核验的证据，而不是直接转述】
+用户只说"HDR 可正常导入与显示；截图也正常"。我没有只把这句话记进文档，而是：
+- 从 app.log 找到 `store_environment_map 完成: 石林-b598665e1be4df33.hdr（16158151 字节，复用=false）`；
+- 又去磁盘确认 `~/.model-viewer/app/env/石林-*.hdr` 实测 **15.41 MB**，与原始文件一致；
+- 截图的日志给出了 base64 字符数与最终字节数（4,344,022 / 8,257,339）。
+**价值**：日志 + 落盘文件是**双证据**。只写"用户说正常"的话，未来出问题时无法判断当时究竟验证到了什么程度；写下具体数值（15.41 MB、4.13 MB、`复用=false`）才是可复核的验收记录。
+
+【2｜"找不到产出文件"不等于"没保存成功"——要查保存机制】
+我先在 Pictures/Desktop/Downloads 和 G:/D: 盘都找不到截图 PNG，差点当成可疑。
+查代码后确认：`commands/screenshot.rs` 只负责**校验路径 + 写盘**，真正路径来自 `tauri-plugin-dialog` 的**系统保存对话框**（该文件头部就写着"为什么需要一个 Rust 命令：dialog 只能给出用户选择的路径"）。所以文件落在用户自选位置，搜索固定目录必然找不到。
+**教训**：验证产出物时先确认"产出去哪了"，别用固定路径假设去搜索，否则会把"正常"误判为"异常"。
+
+【3｜顺手修正"过期表述"，比新增内容更容易被忽略】
+README 里 M6 标题写着"第 1~6 项已完成；第 7 项…**仅剩装包验收**"——而装包验收早在几轮前就完成了。
+这类"历史里程碑标题里的进度括注"极易过期，因为它不像 TODO 那样被扫描工具抓到。
+**做法**：每次确认某项验证通过时，顺手搜一下文档里是否还有"仅剩/待/计划中 + 该项名称"的表述。本轮就命中一处。
+
+【4｜区分"功能未验证"与"功能缺失"在收尾时的表达】
+此项长期处于"后端有单测（environment 5 个、screenshot 8 个）但端到端未人工验证"的状态。
+我的表述一直是**分层**的：不说"已完成"（会夸大），也不说"有问题"（会误导），而是明确"逻辑有单测覆盖、端到端交互未经人工验证"。
+**价值**：这种精确表述让"还差什么"始终清晰；一旦验证通过，改动量也很小（就是补一句结论）。
+
+【5｜"项目完成"的判定要能列举证据，不能只说完成】
+收尾时我列的是可核验清单而非形容词：
+- 所有功能端到端验证过（逐项列名）；
+- 技术债清空（逐项列名 + 数字）；
+- 测试基线 65 + 595；
+- 合规（MIT 四处、不签名及原因）；
+- 101 个提交、工作区干净、远端同步。
+**教训**："完成了"是可争议的判断，"这些证据都在"不是。
+
+【适用范围】所有接收用户反馈"某功能正常"的场景；【2】适用于任何涉及系统对话框/自选路径的产出验证；【3】适用于长期项目的文档维护。
+- [2026-12-11 09:17] [经验教训] 判断"Tauri 项目能否在 Linux 用"的审计路径与三个常被忽略的坑 — 审计一个 Windows-only 开发、声称跨平台的 Tauri 2 项目时，按这几步查比"看代码感觉"可靠：
+1. `grep cfg(windows)` / `target_os`：**每个 Windows 分支是否有 `#[cfg(not(windows))]` 对侧实现**，对侧测试是否有真断言（否则在 Linux 上"零断言通过"看着绿其实没验）。`Path`/`starts_with` 在 Unix 上按分量比较，`E:\a\b` 是单分量——测试里硬写 Windows 字面量会让该测试在 Linux 恒真或恒假。
+2. 读**配置**不看 README：`bundle.targets` 若写死 `["nsis"]`（或 msi），Linux 上 bundler 求交集后为空、打不出包 —— 二进制会编译成功，容易误判"能构建=能交付"。Linux 出包用 `tauri build --bundles deb,appimage`。
+3. `fileAssociations` 缺 `mimeType` 时，Windows 靠扩展名注册照样能用，但 **Linux 的 .desktop 只认 `MimeType=`**、macOS 认 UTType，关联会静默失效。这是"Windows 上验收全绿、Linux 上双击没反应"的典型盲区。
+4. 查 `Cargo.lock` 是否已解析出 gtk/webkit2gtk/soup3/zbus（zbus 说明单实例插件走 D-Bus）——能快速判断构建图是否真跨平台；再查 sqlite 用的是 `libsqlite3-sys/bundled`（内嵌编译，不需系统 libsqlite3-dev）还是 unbundled（需 .pc 文件）。
+5. 运行时最大不确定项不是 Rust 层，而是 **WebView 自定义协议**：`convertFileSrc` 在 Linux/macOS 产出 `asset://localhost/...`（Windows 是 `http://asset.localhost/...`），WebKitGTK 对自定义协议 + fetch 的行为必须实机验证，否则本地模型加载链路不可信。另：three r150+ 需 WebGL2，WebKitGTK 过旧/驱动有问题的常见症状可用 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 规避。
+6. 结论要给"能用到什么程度"，不要给二元答案：本次结论是「Web 预览版可用 / 桌面版需一次 Linux 回归 + 改 targets」，并明确标注**未实机验证**，不把计划写成完成事实。
+适用范围：Tauri 2 + Vue/Web 前端、Windows 上开发的项目。不适用：已用 GitHub Actions 做多平台 CI 且近期有绿色构建记录的项目（那类直接看 CI 日志更快）。
+- [2026-12-11 09:38] [经验教训] Tauri 2 加 Linux 支持的四个硬事实（targets 交集/平台配置合并/MimeType 来源/ply fbx 无类型） — 给 Tauri 2 项目加 Linux 支持时，四个查证得来、反直觉的硬事实（均在本轮实证或查官方源确认）：
+
+1. **`bundle.targets` 写死 Windows 目标 = Linux 上打不出包，且静默**。Tauri bundler 把请求的 target 与本平台原生类型求交集：Linux 原生是 deb/rpm/appimage/pacman，`["nsis"]` 求交集后为空 → `tauri build` 编译成功但**零 bundle**。极易误判"能构建=能交付"。Linux 用 `--bundles deb,appimage`，或在 `tauri.linux.conf.json` 里覆盖。
+2. **平台配置 `tauri.linux.conf.json` 是最干净的隔离手段**。合并用的是 JSON Merge Patch（`json_patch::merge`）：**数组整体替换、不是追加**。所以 Linux 侧重写 `fileAssociations` 不会污染 Windows 的注册表布局。验证支持与否：直接在 `node_modules/.pnpm/@tauri-apps+cli-win32-x64-msvc*/…/cli.win32-x64-msvc.node` 的字节串里搜 `tauri.linux.conf.json`（比翻 CLI 源码快）。
+3. **`.desktop` 的 `MimeType=` 只来自 `fileAssociations[].mimeType`**（见 `tauri-bundler/src/bundle/linux/freedesktop/mod.rs`：`filter_map(|a| a.mime_type.clone())`，不填则整条为空）。而一个 association 只能带**一个** mimeType → 要覆盖多格式必须拆成多条 association。
+4. **`ply` 与 `fbx` 在 Linux 上做不出文件关联**：IANA `model/*` 只注册了 3mf / gltf-binary / gltf+json / obj / stl（另有 e57/JT/step 等）；freedesktop shared-mime-info 也只到 model/3mf（2.2 新增）、model/obj、model/stl、model/gltf+json / model/gltf-binary（均 2.2，2022-03 起）。**两者都没有 ply、fbx**。对未注册类型写 `MimeType=model/ply` 不会生效，必须如实告知用户而非假装支持；Windows 侧按扩展名注册不受影响。
+
+配套经验：
+- `file://` 解码**不要用表单解码器**（`+` 会被当空格，文件名 `cube+v2.stl` 直接打错文件）；非法 `%` 转义要原样保留，不能让双击失败。
+- `convertFileSrc` 在 Linux/macOS 产出 `asset://localhost/…`，Windows 产出 `http://asset.localhost/…`（见 `@tauri-apps/api` 的 `scripts/core.js`：按 `osName === 'windows'` 分支）。这是"Windows 验收全绿、Linux 本地模型读不出"的最高风险点。
+- 引用设计文档要用**章节号**（§27.2）而不是行号：本次文档一动行号就漂，行号引用全部失效。
+适用范围：Tauri 2 + Windows 开发的跨平台项目。不适用：已有 ubuntu CI 且近期绿构建的项目（直接看日志更快）。
+- [2026-12-11 09:49] [经验教训] 麒麟 V10 SP1 跑不了 Tauri 2（实测：无 4.1/无 soup3）+ vmrun 取输出的正确姿势 — Tauri 2 在银河麒麟 V10 SP1 上的兼容性——**已由 VM 内实测确认（不再是推断）**：
+
+**硬约束（结论）**：Tauri 2 产物在链接层绑死 `libwebkit2gtk-4.1.so.0`，而麒麟 V10 SP1 的 `libwebkit2gtk-4.1-0` 是 `Installed: none` / `Candidate: none`，`apt-cache search webkit2gtk` 只有 4.0 系列 → **桌面版无法运行**。同时缺 `soup3`（只有 libsoup 2.4），而 Tauri 2 依赖 soup3。这是麒麟侧依赖缺口，**不是本项目缺陷**。
+
+**实测环境**（Kylin V10 SP1，kernel 5.10.0-28，glibc 2.31-0kylin，gtk3 3.24.23，GPU=VMware SVGA II）：`build-essential`/`pkg-config`/Rust/Node **全部未装**，所以即便弄到 4.1 也要先铺一条工具链，成本高且易连锁缺依赖。
+
+**适用边界（重要）**：麒麟测的是"国产化兼容性"，**不能替代 Ubuntu 22.04 / Debian 12 主线回归**（Tauri 官方基线）。两者是并行的两条线，不是替代关系。
+
+**若必须支持麒麟**：需从麒麟开发者社区/镜像取 4.1 的 deb（跨发行版混装 Debian 包会连锁缺依赖，实测有前例），或发 AppImage 自带 WebKit 运行时（体积 15MB → 70MB+）；架构不能混，arm64 依赖须在 arm64 机器上收集。
+
+**可复用的 vmrun 手法**：`vmrun -gu <user> -gp <pass> runScriptInGuest <vmx> /bin/bash '<script>'` **不回传 stdout**，必须让脚本把输出重定向到文件，再用 `CopyFileFromGuestToHost` 取回；脚本里加 `export LANG=C` 避免中文 locale 干扰解析。VM 设了禁止匿名客户机操作时，`runScriptInGuest`/`captureScreen` 会直接报 `Invalid user name or password` / `不允许执行匿名客户机操作`——那是认证策略，不是 VM 故障。VM 路径可从 `%APPDATA%\VMware\preferences.ini` 的 `pref.ws.session.window0.tabN.file` 定位，规格读 `.vmx` 的 `numvcpus`/`memsize`/`ethernet0.connectionType`。
+- [2026-12-22 11:04] [经验教训] Shell 缩略图扩展三个致命约束：DIB section、DisableProcessIsolation、Initialize 不校验扩展名 — 做 Windows Shell 缩略图扩展（IThumbnailProvider）时，本轮真机踩出的、不查资料基本踩不到的硬约束：
+
+1) **必须返回 32bpp DIB section，不能返回 DDB。** 最初用 `GdipCreateHBITMAPFromBitmap` 得到设备相关位图，`IShellItemImageFactory::GetImage` 直接报 `WTS_E_FAILEDEXTRACTION`（0x8004B200）。改用 `CreateDIBSection`（32bpp、**负高度=顶朝下**）+ `GdipBitmapLockBits` 逐行拷贝（Stride 有对齐填充，不能整块 memcpy）后立即出图。
+
+2) **CLSID 必须写 `DisableProcessIsolation = 1`（REG_DWORD 0x1）。** 不加时 Shell 把处理程序加载进分离的 `dllhost.exe`，而 `HBITMAP` 是**进程局部** GDI 句柄，跨进程传不回来 —— 表现仍是 0x8004B200，但监听 trace 明确记着 `GetThumbnail hit`（图确实生成成功）。微软自己的 `ms3dthumbnailprovider.DLL`（CLSID {E64164EB-1AE0-4C50-BAEF-A413C2B3A4BC}）同样带这一项，可直接对照。
+
+3) **`IInitializeWithFile::Initialize` 里不要校验扩展名。** 曾在 Initialize 拒绝非 7 种模型后缀，导致 Shell 判定整个处理程序不可用并放弃，**连 GetThumbnail 都不调**，错误码同样含糊。扩展名范围本就由注册表（shellex 挂在哪几个后缀）决定。
+
+4) **0x8004B200 不区分原因。** 无论是我们的扩展返回失败、Shell 没找到我们的扩展、还是位图格式不对，拿到的都是这一个码。必须用「debug 构建写 trace 到主目录 + 受控扩展名对照实验 + 同进程内 GetObjectW/GetDIBits 检查位图」三件套把原因分开。trace 文件不能写 %TEMP%（dllhost 代理进程的 TEMP 可能不同），要写 `<home>/.model-viewer/app/`。
+
+5) **Shell 会按文件路径缓存"没有缩略图"这一否定结果**，测试脚本必须每次生成**唯一路径**，否则上一轮失败会一直粘住，看起来像"代码没生效"。
+
+6) **默认打开程序会抢先**：Windows 优先按文件默认程序找缩略图处理程序，本机 .glb/.gltf/.fbx/.obj/.ply 的 UserChoice 是 Store 应用、.stl/.3mf 是另一个 AppX。把 shellex 同时挂到「扩展名」与「ProgId」两层可缓解，但仍不保证所有机器；不显示时的第一排查项是默认程序。`BindToHandler(BHID_ThumbnailHandler)` 能拿到我们的对象 ≠ `IShellItemImageFactory` 会调我们。
+
+7) 测试清理必须用 `Drop`（而非末尾顺序调用）：断言 panic 会跳过清理，残留的 HKCU shellex 与缓存会让下一次运行读到脏状态 —— 本轮确实踩到，残留让同一复现时好时坏。
+
+适用范围：以上均为 Windows 11 26200 + x64 MSVC 实测结论，未在 Linux/macOS 验证（该能力本身仅 Windows）。
+- [2026-12-22 11:13] [经验教训] Tauri NSIS installerHooks 集成 Shell 扩展的可复用做法与静默验收流程 — Windows NSIS 安装器（Tauri 2）集成本机 Shell 扩展时，本轮实测得到的可复用经验：
+
+1) **Tauri 的 installerHooks 只给 4 个挂载点**（`NSIS_HOOK_PREINSTALL` / `POSTINSTALL` / `PREUNINSTALL` / `POSTUNINSTALL`），在 `tauri.conf.json` 的 `bundle.windows.nsis.installerHooks` 指向一个 `.nsh`，里面用 `!macro NSIS_HOOK_XXX ... !macroend` 定义。生成的 `installer.nsi` 里会出现 `!include` + `!ifmacrodef` 守卫，因此**写错的宏名不会报错，只是静默不生效** —— 改完必须去 `src-tauri/target/release/nsis/x64/installer.nsi` 里核对 `!include` 与 `!insertmacro` 真的在。
+
+2) **注册表要写 `SHCTX` 而不是硬编码 HKCU/HKLM**：Tauri 写文件关联用 `SHCTX`（随安装模式是 per-user 还是 per-machine），扩展也写 `SHCTX` 才能保证"关联在哪个根、扩展就在哪个根"，否则资源管理器按访问者身份查找时可能两边都看不到。
+
+3) **computed 结论（结构性，非猜测）**：`POSTINSTALL` 先 `${If} ${FileExists} "$INSTDIR\xxx.dll"` 再注册 —— 注册一个指向不存在文件的 CLSID 会让资源管理器反复失败；`POSTUNINSTALL` **无条件**清注册 —— 卸载时 DLL 可能已被删，按文件存在与否决定清理会留永久残留。这两个方向是相反的，不能统一成一种判断。
+
+4) **BS 构建产物不要入库**：DLL 由构建脚本从 Rust crate 编出来再复制到 `src-tauri/resources/`，`.gitignore` 只忽略那一个 `.dll`（目录保留，否则 `bundle.resources` 引用会找不到）。注意 Tauri 的 `bundle.resources` 支持 map 形式精确指定安装位置：`{"resources/a.dll": "a.dll"}` 会落在 `$INSTDIR` 根。
+
+5) **Node 在 Windows 上 `spawnSync('cargo', ...)` 必须 `shell: true`**，否则找不到 cargo.exe（PATHEXT 不参与 spawn 的可执行解析）。同一脚本要按 `process.platform !== 'win32'` 提前退出，别让 Linux/macOS 的 `pnpm build` 因缺 MSVC 而失败。
+
+6) **验收方式（静默、可重复）**：`Start-Process <setup>.exe -ArgumentList '/S' -Wait` 装 → 查注册表四项 + DLL 落地 → 用**已安装的** DLL 跑端到端 → `Start-Process <uninstall>.exe -ArgumentList '/S'` 卸载 → 逐项确认 CLSID/扩展名/ProgId/Approved **零残留**且安装目录已删 → 重装恢复。实测安装包 14.86 MB、DLL 250 KB。
+
+适用范围：Tauri 2 + NSIS on Windows 11；纯 Windows 专属能力（Shell 扩展），未在 Linux/macOS 验证。
+- [2026-12-22 11:25] [经验教训] IPreviewHandler 三处硬约束：双 CLSID、自建子窗口、GWLP_USERDATA 清理顺序 — 实现 Windows `IPreviewHandler`（资源管理器预览窗格）时本轮实测得到的、不踩就不知道的约束：
+
+1) **一个 DLL 提供两个 Shell 能力必须用两个 CLSID。** `IThumbnailProvider` 与 `IPreviewHandler` 是不同接口，Explorer 按各自的 IID 分别去 `HKCR\.ext\shellex\{IID}` 下找处理程序；`DllGetClassObject` 只能返回一个能 QI 到对应接口的对象，因此同一 CLSID 无法同时满足两者。`DllGetClassObject` 里按 `rclsid` 分派即可。
+
+2) **预览处理程序要自建子窗口**（`WS_CHILD` + 自己的 `WNDPROC`），不要指望宿主转投消息：`SetWindow(hwndParent, prc)` 给的是容器，子窗口自己收 `WM_PAINT` 才能在宿主移动/重绘后恢复画面。窗口类用 `Once` 只注册一次（重名 `RegisterClassW` 会失败，但不影响后续 CreateWindow）。
+
+3) **测试必须 `ShowWindow` + 泵消息队列。** 隐藏窗口收不到 `WM_PAINT`，`PrintWindow` 只能抓到全黑——这会让人误判成"没有绘制"。正确做法：`ShowWindow(SW_SHOW)` → `PeekMessageW(PM_REMOVE)` + `TranslateMessage` + `DispatchMessageW` 循环一小段时间，再抓像素。
+
+4) **裸指针挂 `GWLP_USERDATA` 的清理顺序**：销毁窗口前必须 `SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0)`，再 `DestroyWindow`，最后释放 `String`。反序会让销毁过程中残留的 `WM_PAINT` 读到已释放内存，表现为进程退出时 `STATUS_ACCESS_VIOLATION`。
+
+5) **测试里 COM 对象必须先于宿主窗口释放**（`drop(handler)` 在 `DestroyWindow(host)` 之前），否则处理程序 `Drop` 里的子窗口清理会作用在失效 HWND 上，同样崩在退出阶段。
+
+6) **`TranslateAccelerator` 返回失败**（不吞按键）才算正确：返回成功会把 F5、方向键等截留在预览窗格，宿主收不到。
+
+7) 无缓存时**不要返回失败**：返回失败 Explorer 会显示"无法预览"；画一段提示文字（"请先在查看器里生成缩略图"）能直接指导用户。
+
+8) 各 API 的实际模块位置与直觉不同，按报错找比按记忆写快：`InvalidateRect` / `DrawTextW` / `DT_*` / `SetBkMode`（后者参数是 `BACKGROUND_MODE` 包装类型）都在 `Graphics::Gdi`，不在 `WindowsAndMessaging`；`BeginPaint/EndPaint` 在 `Graphics::Gdi`；`PrintWindow` 在 `Win32::Storage::Xps` 且 flags 是 `PRINT_WINDOW_FLAGS` 类型；`WNDPROC` 必须是 `unsafe extern "system"` 函数，不能直接传 `DefWindowProcW`（它是 Rust fn）。
+
+适用范围：Windows 11 26200 + x64 MSVC 实测；预览窗格显示的是缩略图放大（会比原图模糊，符合"不做第二次渲染"的设计），背景固定深色不跟随明暗主题。
+- [2026-12-22 11:31] [经验教训] 改版本号的正确位置与验证清单（含 semver 判定口径与两处"有意不改"） — 本项目（Tauri 2 + Vue，`E:\AI-Coding\model-viewer`）改版本号的**正确做法与验证清单**，可复用：
+
+**四处必须一致，但只有三处是手改**
+1. `package.json` 的 `version` —— 界面「关于」的版本号由 vite 构建期注入 `__APP_VERSION__`（`vite.config.js` 读 package.json），**不需要另改任何前端代码**；以前这里是硬编码 `0.1.0`，改版本时最容易漏。
+2. `src-tauri/tauri.conf.json` 的 `version` —— 决定 exe 与安装包的 `FileVersion`/`ProductVersion`。
+3. `src-tauri/Cargo.toml` 的 `[package] version`。
+4. `src-tauri/Cargo.lock` 里 `model-viewer` 的版本 —— **由 `cargo check`/`cargo build` 自动跟随，不要手改**。
+
+**验证必须做四件，缺一件就可能"改了但没生效"**
+- 三处声明 + Cargo.lock 全部核对；
+- `pnpm test` 与 `cargo test` 基线不回归；
+- **查 `dist/assets/Settings-*.js` 里是否真的含新版本号** —— 这才能证明注入生效并进了最终产物（只改源文件看不出来）；
+- 打包后用 `(Get-Item <exe>).VersionInfo` 读 **FileVersion / ProductVersion**，不能只看文件名里有没有版本号；再静默安装一次，确认控制面板卸载项 `DisplayVersion` 也对（Tauri 写的是 `UNINSTKEY` 的 `DisplayVersion`）。
+
+**semver 判定口径（本项目已定）**
+- 新增向后兼容的**功能** → 升 minor（1.0.0 → 1.1.0，如缩略图/预览窗格）；
+- 破坏性变更 → major；纯修复 → patch。
+- **不要升内部 crate 的版本**：`src-tauri/crates/model-thumb-core`、`model-thumb-shell` 是随主程序分发的内部 crate，保持各自版本不参与用户可见版本线。
+- **不要回改历史记录里的旧版本号**：README「收尾状态」段与设计文档 §50 中的 `1.0.0` 是当时的事实，回改会让版本演进史失真。
+
+**环境现状**：当前版本 **1.1.0**；`src-tauri/target/release/bundle/nsis/` 下同存 `0.1.0` / `1.0.0` / `1.1.0` 三个安装包，旧包不影响安装，装新版用最新的那个。仍未做代码签名（既定决定），首次运行仍提示"未知发布者"。
+
+适用范围：仅本仓库的版本号流程；`crates/` 下若将来新增独立发布的外部 crate，应重新评估是否纳入版本线。
+- [2026-12-22 11:47] [经验教训] Explorer 缩略图不更新：通知类手段全部无效，只有 IThumbnailStreamCache 直接写缓存才行 — Windows 上"我们自己缓存了缩略图，但资源管理器不更新"这一类问题的**已验证结论与排除清单**，可复用。
+
+## 核心结论：通知无效，只有"直接写 Shell 缓存"有效
+
+Explorer 的 ThumbCache 以「**源文件**路径 + 修改时间 + 大小」为键。只要源模型文件没动（本项目硬约束：绝不改动用户模型目录），改我们自己缓存目录里的图，Explorer 就永远认为旧图有效。
+
+真机逐个证伪（`bust_probe.rs`，保留为证据、标 `#[ignore]`）：
+- `SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW)` → 仍旧图
+- 同上 `| SHCNF_FLUSH` → 仍旧图
+- `SHCNE_UPDATEDIR`（父目录）/ `SHCNE_ASSOCCHANGED` → 仍旧图
+- 等待 1.5 s / 换请求尺寸（96）→ 仍旧图
+- **对照：换一个全新文件路径 → 立刻拿到新图**（证明扩展侧无辜，卡点纯在缓存层）
+
+正确做法：`IThumbnailStreamCache::SetThumbnailStream(path, cacheid, SIZE, IStream)`。
+- CLSID `{CBE0FED3-4B91-4E90-8354-8A8C84EC6872}`，`windows` crate 常量名 **`ThumbnailStreamCache`**（与接口名 `IThumbnailStreamCache` 近似，极易看混）
+- `cacheid` 传 0；`IStream` 用 `SHCreateMemStream(Some(png_bytes))`
+- 除 CLSID 外还有同名的 `IThumbnailCache`（只有 `GetThumbnail`/`GetThumbnailByID`，**没有写缓存/失效方法**）与 `IThumbnailCachePrimer`（只有 `PageInThumbnail`）——都不是写缓存的入口，别找错
+
+## 附带经验
+
+1. **先做否定实验再动手**。这一轮最有价值的产出是那张"六种通知全部无效 + 一个新路径有效"的对照表：它一次性把"试试 SHChangeNotify"这类直觉排除掉，避免在错误方向上反复修补。
+2. 对照实验的设计要点：**换一个全新路径取同一张图**。如果新路径能拿到图而旧路径不能，问题必然在路径维度的缓存，与扩展实现无关。
+3. **同一份字节只解码一次**。命令层要把 PNG 既落盘又写 Shell 缓存，绝不能 decode 两遍 base64 —— 两次解码之间的任何差异都会变成"两张图不一样"这种极难查的 bug。
+4. 主程序若只需 `windows-sys` 的风格，注意它**没有 COM 接口绑定**（`IThumbnailStreamCache` 不在里面）；Tauri 已间接引入 `windows` 0.61.3，直接用同版本即可，避免同一 crate 两个版本。
+
+## 正方形缩略图取景（黑边问题）
+
+**不能**"截宽视口再 contain 塞进正方形"——宽图只能按宽铺满，上下必有背景色条。也**不能**裁两侧（切掉模型头尾）或强行拉伸（横向压扁）。
+正确做法：临时 `camera.aspect = 1` + 渲染尺寸取短边，**换正方形视锥重渲一帧**，出图本身即正方形。
+还原时两个坑：① 必须在 `finally` 还原 aspect；② 必须清 `lastResizeKey`，否则 `handleResize` 的尺寸短路会让还原失效。
+
+适用范围：Windows 11 26200 实测；Tauri 2 + Vue 项目。若将来 cacheid/缓存键规则变化需重测。
+- [2026-12-22 12:39] [经验教训] Shell 缩略图缓存键含尺寸必须逐档位写；排查加载卡住先截图，别只看主进程 CPU — Windows Shell 缩略图缓存与"加载提示"两处**已验证的结论**，可复用。
+
+## 一、Shell 缩略图缓存的键包含「尺寸」
+
+`IThumbnailStreamCache::SetThumbnailStream(path, cacheid, SIZE, IStream)` 的 `SIZE` **不是"建议尺寸"，而是缓存键的一部分**。只写一个尺寸，其它尺寸的记录仍是旧的。
+
+实测（先全档位写橙色，再只按 256 写蓝色）：
+- 16 / 32 / 48 / 64 / 96 → **仍旧图**
+- 256 → 新图
+- 512 → 取不到（源图只有 256，超出源尺寸时 Shell 返回空/黑，不必写）
+
+**必须按档位逐个写**：`[16, 32, 48, 64, 96, 256]`（对应小/中/大/超大/巨图标）。每轮写之前要 `IStream::Seek(0, STREAM_SEEK_SET)` 复位——`SetThumbnailStream` 会把流读到末尾。
+
+**这个坑的教训**：上一轮 `real_model_probe.rs` 只测 256 所以"通过"，用户看 96 却仍不更新。**测试的请求尺寸必须覆盖用户实际会用的档位**，否则测试给出假阳性，会让人误判"已修复"。
+
+## 二、排查"加载慢/卡住"先截图，别只看 CPU 与日志
+
+现象：日志停在授权完成后无任何加载记录，进程 CPU 0.1~0.3s、内存 32MB —— 看起来像"链路断了/没在加载"。
+实际：用 `PrintWindow` 截图一看，**模型早已正常加载**（116,854 面、68 FPS），那 32MB 只是主进程，渲染在 msedgewebview2 子进程里。
+
+要点：
+- Tauri 的渲染全在 `msedgewebview2.exe` 子进程，**只看主进程 CPU/内存会严重低估**
+- 模型加载成功**不一定有日志**（`openSource` 全路径无 logFrontend；只有失败/取消才记）
+- 判断"是否卡住"最快的办法：`GetWindowRect` + `PrintWindow(hwnd, dc, 2)` 存 PNG 直接看
+
+## 三、加载提示不要叠两层
+
+已有 `LoadingOverlay`（文件名 + 进度 + 取消按钮）时，不要再加固定时长的 toast。固定时长与真实加载时长必然不同步：小文件时模型已上屏 toast 还挂着，大文件时 toast 早消失而模型没出来——两种都像卡死。**进度类反馈只留一个来源。**
+
+适用范围：Windows 11 26200 + Tauri 2 实测。若将来缓存键规则或图标档位变化需重测。
 
 ## 行动指南 Action Guide
 
@@ -3030,37 +3460,46 @@ HDR 导入与截图导出需要系统文件对话框，DOM 探针点不了。
 【复用要点】① 见到 `grantWrite(<workspace>)` / `SetNamedSecurityInfoW failed` 先想到**目录权限**，别去折腾 registry 或代理；② 脚本必须不受限运行，且**一次调用**即完成诊断+修复，不要拆成两次；③ 本项目的 `-Out` 不要放在技能资源目录（技能卸载即删）。
 
 【同类经验（本会话已确认）】vitest / vite / cargo 拉新依赖 / `pnpm tauri build` / `git push` 在受限沙箱下都需 `sandbox_permissions: danger-full-access`：vitest 与 vite 是子进程命名管道限制（`spawn EPERM`），git push 是 ssh 经 `sh.exe` 包装（`couldn't create signal pipe`）。纯本地 git 命令与 `node scripts/diagnose-sfc.cjs` 不需要放宽。
-- [2026-12-09 15:26] [行动指南] model-viewer v1.0.0 已打包交付（远端 03b9532）：唯一未决是 threejs-reference 是否入库 — model-viewer **v1.0.0 已完成并打包交付**（2026-12-09，远端 **03b9532**）。
+- [2026-12-09 15:26] [行动指南] 项目状态（v1.1.0）：缩略图/预览扩展已交付，剩余签名与观感验收；附未提交改动清单 — model-viewer 当前状态（截至 2026-12-22，第 11 轮收尾）。**当前版本 1.1.0**（1.0.0 → 1.1.0，因新增缩略图与预览窗格两项功能而升 minor）。工作区有大量未提交改动（详见下方清单），是否提交由用户决定。
 
-【当前状态：可交付】
-- 版本号 **1.0.0**，三处同步（`package.json` / `tauri.conf.json` / `Cargo.toml`，`Cargo.lock` 自动跟随）
-- 界面「关于 → 应用版本」由 **vite 构建期从 package.json 注入**（`__APP_VERSION__`），不再硬编码
-- **安装包已产出**：`src-tauri/target/release/bundle/nsis/ModelViewer_1.0.0_x64-setup.exe`（**16.27 MB**）
-  - 安装包 `FileVersion`/`ProductVersion` = 1.0.0；`release/model-viewer.exe` = 1.0.0；`dist/assets/Settings-*.js` 含 `1.0.0`
-  - `nsis/` 下同存 0.1.0 与 1.0.0 两个包，旧包不影响安装
-  - 已装的 0.1.0（`D:\Programs\ModelViewer`）**直接覆盖安装即可**，两者 identifier 相同、不会并存两条卸载记录
+【已完成并真机验证的功能增量（相对 1.0.0）】
+- 手动生成资源管理器**缩略图**（应用内按钮 → 当前视角渲染 256×256 正方形 PNG → 缓存 → Shell 扩展读出来显示）
+- 资源管理器**预览窗格大图**（`IPreviewHandler`，同一 DLL 第二个 CLSID）
+- 两者**随安装包自动注册/卸载**（NSIS installerHooks），装机即用
+- 详见设计文档 §51（缩略图/预览）与 §52（版本号提升）
 
-【已完整收口，不要重做】
-- ✅ 四侧栏面板布局对齐（§46.1）；文档漂移 5 处已修（§46）
-- ✅ 超大文件事前确认（§47）+ 顺带修掉"取消打开大文件把当前模型贴图弄花"
-- ✅ 缺失资源一步重试（§48）：零 Rust 改动、必须重载、结果三态
-- ✅ 性能快照三处采集缺陷已修（§49）
-- ✅ 性能基准（§29.4.1）：10 万面 **81 fps** / 40 万面 **74.7 fps**，均超 §9 目标。**判据必须用累计帧差；`FPS` 字段被 vsync 钳在 75**
-- ✅ 装包验收四项全过（§29.4.6）：安装 / 7 种扩展名关联 / 关联启动 / 单实例转交
-- ✅ §29.4.3~29.4.5（GTAO 根因 / 通道判断三步法 / 去歧义采集）
-- ✅ 10 条「仍需人工确认」已分档：✅ 已过 8 / 🟡 部分过 2 / ⏳ 未专项验证 4
-- ✅ §50 版本更新与打包结果记录
+【产物（实测）】
+- `ModelViewer_1.1.0_x64-setup.exe` — **14.87 MB**，FileVersion/ProductVersion = 1.1.0
+- `release/model-viewer.exe` — FileVersion/ProductVersion = 1.1.0
+- `bundle/nsis/` 同存 0.1.0 / 1.0.0 / 1.1.0 三个包，旧包不影响安装，装新版用 1.1.0
+- 扩展 DLL `model_thumb_shell.dll` 275 KB（`src-tauri/resources/`，**已 gitignore，是构建产物**）
 
-【❌ 决定不做（用户明确）】① 四格式字节级进度；② `scan_supported_files`（拖入目录）
+【质量基线】pnpm test **607/607**（52 文件）、cargo test **79/79**、扩展 crate core **12** + shell **23**（含 4 个真机 e2e 套件：shell_probe / controlled_probe / dib_probe / preview_probe）。
 
-【⏳ 可选补验（都不阻塞交付）】
-1. **GTAO + 泛光同开的帧率**：GTAO 现已在库中为开（`postfx.channels` 08:28:59 更新），按 §29.4.5 重采即可（先动滑杆触发持久化，确认 `生效 pass` 出现 `mv-postfx-gtao`）
-2. 4 条未专项验证：§24 轴向切换、§25 MTL 绝对路径（**从未打开过 .obj**）、§26 截图、§34 光源可视化（开关从未开过）
-3. 2 条部分过：§35 FBX（单位预选已证实）、§28 HDR（当前 source=builtin，退化路径没走到）
+【未提交改动范围（用户尚未决定是否提交）】
+- 新增：`src-tauri/crates/`（model-thumb-core、model-thumb-shell）、`src-tauri/src/commands/thumbnail.rs`、`src/core/thumbnail.js` + 测试、`scripts/register-thumbnail.ps1`、`scripts/build-thumbnail-shell.mjs`、`src-tauri/windows/thumbnail-hooks.nsh`、`src-tauri/tauri.linux.conf.json`
+- 修改：`package.json`、`tauri.conf.json`、`Cargo.toml/lock`、`lib.rs`、`paths.rs`、`commands/mod.rs`、`ViewerToolbar.vue`、`Viewer.vue`、`platform/*`、`error-messages.js`、`.gitignore`、`README.md`、`docs/设计文档.md`
+- 另有 Linux 需求的遗留未提交改动（用户明确**保留在工作区、不提交也不回退**）：README 的 Linux 节、设计文档 §13/§27.2、`open_request.rs` 的 percent_decode、`tauri.linux.conf.json`
+- `threejs-reference/` 仍 untracked，**不要擅自处理**
 
-【唯一未决事项】`threejs-reference/`（24 文件参考包）仍 **untracked** —— 是否入库用户尚未决定，**不要擅自处理**。
+【仍未做（按价值排序）】
+1. 代码签名（用户已决定不做，首次运行仍提示"未知发布者"）。
+2. 批量生成缩略图。
+3. 在**真实资源管理器窗口**里人工确认缩略图与预览窗格的观感（e2e 覆盖接口/子窗口/像素，不覆盖"用户在 Explorer 里看到什么"）。
+4. `Cargo.toml` 的 `license` 已填 MIT；`src/assets/` 空目录无害。
 
-【环境与验证基线】main 与 origin/main 一致（03b9532）。`pnpm test` **577/577（49 文件）**、`cargo test` **48/48**、`diagnose-sfc` 15/15、`pnpm tauri build` 成功。danger-full-access 下 `git push` / `cargo` / `tauri build` 均正常，无需请求升级。
+【环境约束（务必保持）】
+- `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删。
+- `PROJECT_MEMORY.md` 受控：每次 memoir 记录后工作区必多一处改动，需单独提交。
+- `.gitignore` 已忽略 `src-tauri/resources/model_thumb_shell.dll`、`public/draco`、`public/basis`、`benchmark-models`、`assets/hdr/`、`threejs-reference/`；**`public/hdr`（22 MB 内置压缩版）必须入库**。
+- release 构建 1~2 分钟（lto + codegen-units=1）。
+- 验证素材：`G:\.cache\测试文件\models\` 15 个模型（最大 `飞机发动机2.glb` 36 MB）；`assets\hdr\` 8 张 HDR。
+- 日志 `~/.model-viewer/app/app.log`（2 MB × 5、UTC、只记末段文件名）；数据库 `app.db`（迁移 1-4）；环境贴图 `app/env/`；缩略图缓存 `app/thumbs/`（**卸载不清，随"删除应用数据"一起删**）。
+
+【验证口诀（已固化）】
+- 正常启动加载模型 = 7 行日志；只有 1 行 = 前端引擎构造抛错。跑前先 `Stop-Process -Force` 清残留实例。
+- commit message 里"已完成/有测试"的断言必须现场跑命令确认。
+- 用户反馈"功能正常"时也要找日志 + 落盘文件双证据。
 - [2026-12-09 17:30] [行动指南] 优化推进顺序：安全三件套 → 体积（解码器去重/EP 按需）→ 工程债（granted_dirs 删表、日志、release profile、ViewerEngine 拆分） — 后续若要推进 model-viewer 的优化（本轮只盘点未动手，选项待用户定），按这个顺序最划算：
 
 【第一步｜最小安全修复集，合计不到一小时，互不冲突】
@@ -3319,45 +3758,90 @@ i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目�
 - **两个未验证路径**：① 低性能模式切换（本机 DPR=1 不可测，需读 `renderer.getPixelRatio()` 并制造区分度，探针须先证明测量有区分度）；② WebGL 上下文丢失恢复（需 `WEBGL_lose_context`，零覆盖）。
 - **环境约束**：`pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删；`PROJECT_MEMORY.md` 受控、每次记忆后需一并提交；release 构建 1~2 分钟需后台跑；日志在 `~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）。
 - **实机验证口诀**：正常加载 = 7 行日志，只有 1 行 = 前端引擎构造抛错；跑前先 `Stop-Process -Force` 清残留实例。
-- [2026-12-10 10:50] [行动指南] 项目完成并同步于 8a399b4（100 提交、工作区干净）；仅剩 HDR 导入与截图导出需人工点验；附环境约束与全部验证口诀 — model-viewer 当前状态（截至 2026-12-11 第十六轮）。**项目已完成并同步：技术债清空、真实场景验收通过、工作区干净。**
+- [2026-12-10 10:50] [行动指南] 项目已完成（81ec24a，101 提交，工作区干净）：全部功能端到端验证通过、技术债清空、测试 65+595；无待办 — model-viewer **项目已完成**（截至 2026-12-11 第十七轮）。没有已知缺陷、没有待办、没有未验证的功能路径。
 
 【Git（实测）】
-- 本地 = 远端 `origin/main` = **`8a399b4`**（重新 fetch 后比对确认），工作区**完全干净**。
-- **累计 100 个提交**入库。
-- 远端 SSH 协议（`git@github.com:shiNeZer0/model-viewer.git`），推送无沙箱拦截。
+- 本地 = 远端 `origin/main` = **`81ec24a`**（重新 fetch 后比对确认），工作区**完全干净**。
+- **累计 101 个提交**入库。远端 SSH 协议，推送无沙箱拦截。
+
+【最终验收状态：全部功能端到端验证通过】
+- 七种格式加载（GLB/GLTF/STL/FBX/OBJ/PLY/3MF，含 FBX 5 类边界）
+- 36 MB `飞机发动机2.glb`：**974,642 三角面 / 906,622 顶点 / 75 FPS**、内存 30.1 MB
+- 视图预设与着色模式切换、适配视图、keep-alive 切页往返（状态完好）
+- **HDR 导入**：`石林.hdr` 15.41 MB → 落盘 `~/.model-viewer/app/env/石林-b598665e1be4df33.hdr`（内容哈希命名，重复导入 `复用=true`），可正常显示
+- **截图导出**：3× 高清 4.13 MB / 7.87 MB 两张 PNG（路径由系统对话框自选，故不在固定目录）
+- WebGL 上下文丢失恢复（第十三轮修复：丢失期间不再空转、支持 restored）
+- 低性能模式切换（上限 3→1→3、MSAA 4→0→4、幂等）
 
 【产物与质量基线】
 - 安装包 **14.75 MB**、exe **17.40 MB**；`FileVersion`/`ProductVersion` = 1.0.0，`LegalCopyright` = `Copyright © 2026 shinezer0`。
-- **许可证 MIT**（LICENSE + Cargo.toml + package.json + README 四处齐备）；**不做代码签名**（用户 2026-12-10 决定，`NotSigned`，README 写明"未知发布者"是预期）。
 - `cargo test` **65**、`cargo clippy --all-targets -D warnings` 干净、`pnpm test` **595/595**（51 文件）、`diagnose-sfc` 15/15。
+- **许可证 MIT**（LICENSE + Cargo.toml + package.json + README 四处齐备）；**不做代码签名**（用户决定，README 写明"未知发布者"是预期）。
 
-【唯一剩余事项：两项需用户手动点验（自动化摸不到）】
-1. **HDR / EXR 导入** —— 「光照」面板「导入」，选 `assets\hdr\灯光室-1.hdr`。
-2. **截图导出** —— 工具栏「截图」，选 2× 高清。
-两处都要弹系统文件对话框，DOM 探针点不了。**后端逻辑已有单测覆盖**（`commands::environment` 5 个、`commands::screenshot` 8 个），但**端到端交互未经人工验证**——这两类证据要分开看，不得当成已完整验证。已请用户试，**用户尚未回复**。
+【技术债已清空（历史记录，勿重做）】
+CSP（`'wasm-unsafe-eval'` 放行 WASM）、`devCsp`、受保护目录 5 层清单、日志轮转（2 MB × 5、UTC）与路径脱敏（`paths::log_target`）、`granted_dirs` 死表删除（迁移 0003）、解码器重复负载去重（−1.8 MB）、Element Plus 按需引入（JS −21.8% / CSS −48.8%）、`[profile.release]`（lto/strip/abort，exe −32%）、依赖锁 rev、包元数据、ViewerEngine 拆分（1493→1238 行，抽出 enginePipeline/engineEvents/engineLoop）。
 
 【明确不做（已有结论，别再翻案）】
 i18n（约 508 条中文，单语产品）；字节级加载进度与拖入目录展开（用户 2026-12-09 明确不做）；`granted_dirs` 启动回灌（表已删）；HDR 减张（受"必须离线可用"约束）；代码签名（用户 2026-12-10 决定不做）。
 
 【可做但不迫切（需用户判断价值）】
-- 前端 39 个文件无单测，但都是 WebGL/真实 DOM 集成层；关键逻辑已抽到 50 个可测小模块。判断：不必为覆盖率补测，除非某块反复出 bug。
-- `src/assets/` 空目录（脚手架残留，无害）。
-- `ViewerEngine.js` 1238 行（已从 1493 拆分，构造函数 250→141）—— 剩余主要是纯字段赋值。
+前端 39 个文件无单测（皆是 WebGL/真实 DOM 集成层，关键逻辑已抽到 50 个可测模块）；`src/assets/` 空目录（脚手架残留、无害）；`ViewerEngine.js` 1238 行（剩余多为纯字段赋值）。
 
 【环境约束（务必保持）】
 - `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删（本机沙箱下 esbuild postinstall spawn 被拒）。
 - **`PROJECT_MEMORY.md` 受控**：每次 memoir 记录后工作区必多一处改动，需单独提交；提交前扫敏感信息。
 - `.gitignore` 中 `public/draco`、`public/basis`、`benchmark-models`、`assets/hdr/`、`threejs-reference/` 不入库；**`public/hdr`（8 张/22 MB 内置压缩版）必须入库**。
 - release 构建 1~2 分钟（lto + codegen-units=1），后台跑并留足超时。
-- 日志 `~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）；数据库 `~/.model-viewer/app/app.db`（迁移 1-4）。
+- 日志 `~/.model-viewer/app/app.log`（2 MB × 5 份、UTC、只记末段文件名）；数据库 `~/.model-viewer/app/app.db`（迁移 1-4）；导入的环境贴图存 `~/.model-viewer/app/env/`。
 - 验证素材：`G:\.cache\测试文件\models\` 15 个模型（最大 `飞机发动机2.glb` 36 MB）；`assets\hdr\` 8 张 HDR（最大 21.26 MB）。本机 DPR=1、屏幕 3440x1440。
 
-【验收/验证口诀（已固化）】
-- **正常启动加载模型 = 7 行日志**；只有 1 行 = 前端引擎构造抛错。跑前先 `Stop-Process -Force` 清残留实例（否则参数被转发，表现为"启动后空态"）。
-- **探针做法**：`src/utils/xxx.tmp.js` + `main.js` 里 `setTimeout` 动态 import，结果 `logFrontend` 写进 app.log；验证完删文件 + 还原 main.js + 复查无残留。**优先用隔离实例**（离屏容器自建引擎），不碰用户画面。
-- **驱动 Element Plus 下拉**：默认 hover 触发，必须悬停内部 `.el-tooltip__trigger`（不是 `.el-dropdown` 外层）；菜单项按**可见性**筛选（45 个 popper 只有 1 个可见）。
-- **窗口截图**：`GetWindowRect` + `CopyFromScreen(rect)` 只截目标窗口；`SetForegroundWindow` 常被 Windows 前台锁拒绝，别依赖抢焦点。
-- **commit message 里的"已完成/有测试"断言必须现场跑命令确认**（本项目出现过文档超前于实现的坑）。
+【验证口诀（已固化）】
+- **正常启动加载模型 = 7 行日志**；只有 1 行 = 前端引擎构造抛错。跑前先 `Stop-Process -Force` 清残留实例。
+- **探针做法**：`src/utils/xxx.tmp.js` + `main.js` 里 `setTimeout` 动态 import，结果 `logFrontend` 写进 app.log；验证完删文件 + 还原 main.js + 复查无残留。优先用**隔离实例**（离屏容器自建引擎）。
+- **驱动 Element Plus 下拉**：默认 hover 触发，须悬停内部 `.el-tooltip__trigger`；菜单项按**可见性**筛选（45 个 popper 只有 1 个可见）。
+- **窗口截图**：`GetWindowRect` + `CopyFromScreen(rect)`；`SetForegroundWindow` 常被 Windows 前台锁拒绝。
+- **commit message 里的"已完成/有测试"断言必须现场跑命令确认**。
+- **用户反馈"功能正常"时也要找日志 + 落盘文件双证据**，别只转述。
+- [2026-12-11 09:17] [行动指南] 让 model-viewer 支持 Linux 的落地步骤与验证优先级（未执行，待用户确认） — 若要把 model-viewer 变成 Linux 可交付，按此顺序做（均为可回滚小改动，但**必须在 Linux 机器或 CI 上验证过才算完成**；用户尚未确认是否执行）：
+1. `src-tauri/tauri.conf.json` 的 `bundle.targets` 改为按平台区分（或保留 nsis 并约定 Linux 用 `pnpm tauri build --bundles deb,appimage`）。注意：config 里若同时列 nsis 与 deb，bundler 会按平台求交集，不会报错——这比 `--bundles` 参数更省心。
+2. 给 `fileAssociations` 的 7 种格式补 `mimeType`，让 .desktop 生成 `MimeType=`；或接受 Linux 无文件关联并把该限制写进 README「已知限制」。改动前需权衡设计文档 §1130 的原有取舍（一个 mimeType 只能描述一种格式 → 需要按扩展名分别建 association 条目）。
+3. `src-tauri/src/open_request.rs` 的 `strip_file_scheme` 增加百分号解码（`percent_encoding` 或手写），解决 Linux file:// 带空格/中文解析失败；改后补单测（现有测试已覆盖 `file:///home/u/cube.gltf`，加上 `%20`/中文用例）。
+4. README 补 Linux 段落：系统依赖 `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev pkg-config build-essential`，构建/打包命令，以及"未经回归"的现状说明；同时在设计文档 §546「目标平台」更新结论。
+5. 加 `.github/workflows` 的 ubuntu-latest 任务：跑 `cargo test` + `pnpm test` + `pnpm tauri build --bundles deb`，用 CI 做真实回归（这是唯一能替代本机 Linux 的验证手段）。
+
+Linux 实机需优先验证的四条（按风险排序）：① asset 协议读本地模型（GLB / OBJ+MTL+贴图 / HDR）能否被 WebKitGTK 正常 fetch；② WebGL2 是否可用、后处理与 HDR 帧率；③ 单实例二次启动是否唤起已有窗口（纯 Wayland）；④ 受保护目录在 Linux 的误伤面（/home/<user>/Downloads 本身应拒、其子目录应允许）。
+- [2026-12-11 09:38] [行动指南] Linux 支持已搁置（恢复时的起点与验证路径） — **Linux 支持已按用户决定在 2026-12-11 搁置**，短期内不作为待办。以下仅在用户重新提出 Linux 需求时启用：
+
+1. **先看现状**：改动已留在工作区（未提交），读 [README.md](E:/AI-Coding/model-viewer/README.md) 的「环境要求 → Linux」节即可知道做到哪一步。**关键前提：麒麟 V10 SP1 实测跑不了 Tauri 2**（无 WebKitGTK 4.1、无 soup3），不要再在麒麟上尝试桌面版。
+2. **主线回归用 Ubuntu 22.04**（`libwebkit2gtk-4.1-dev` 在标准源可得）：`pnpm tauri build --bundles deb` → 装包 → 四项验收：① GLB / OBJ+MTL+贴图 / HDR 经 `asset://localhost/…` 能否被 WebKitGTK 正常 fetch；② WebGL2 可用性与后处理/HDR 帧率（Linux 无基准，Windows 是 10 万面 81 fps）；③ 单实例二次启动唤起窗口（D-Bus）；④ 中文/空格路径的 `file://` 关联（验证已有 `percent_decode`）。
+3. **CI**（`ubuntu-22.04`，**不要 ubuntu-latest**，glibc 越新旧系统越易 `GLIBC_2.xx not found`）：`cargo test` + `pnpm test` + `tauri build --bundles deb`。仓库当前无 `.github/`。
+4. **若必须支持麒麟**：只能从麒麟社区/镜像取 4.1 deb，或发 AppImage 自带 WebKit 运行时（15MB → 70MB+）；且需先铺工具链（build-essential/pkg-config/Rust/Node 全未装）。
+5. **放弃路径**：`git checkout -- README.md docs/设计文档.md src-tauri/src/open_request.rs` + 删除 `src-tauri/tauri.linux.conf.json`，即回到 `81ec24a` 状态。
+
+**环境备忘**：`vmrun.exe` 在 `C:\Program Files (x86)\VMware\VMware Workstation\`；取 guest 输出须重定向到文件再 `CopyFileFromGuestToHost`（runScriptInGuest 不回传 stdout）；麒麟 VM 已关机（`Total running VMs: 0`）；`src-tauri/target` 曾有 ACL 写入拒绝，已修复，备份在未入库的 `.acl-recovery/`（**勿删**）。
+
+**硬约束**：Linux 支持至今**零实机运行验证**，任何文档/汇报都不得表述为"已支持"或"已验证"。
+- [2026-12-22 11:05] [行动指南] 缩略图与预览窗格：功能与两轮 bug 修复已完成，唯一缺口是真实 Explorer 界面人工验收 — 缩略图/预览窗格功能的后续行动与环境约束。**已完成并真机验证**：①安装器集成（DLL 随 `bundle.resources` 打包、NSIS installerHooks 自动注册清理）；②资源管理器预览窗格大图（`IPreviewHandler`）；③缩略图上下黑边（改正方形视锥取景）；④预览图不更新（`IThumbnailStreamCache::SetThumbnailStream` 直接写 Explorer 缓存，且必须按 `[16,32,48,64,96,256]` **逐档位**写）；⑤启动打开时多余的「正在打开」toast 已删除（进度只由 `LoadingOverlay` 反馈）。
+
+**仍未做（按价值排序）**
+1. **在真实资源管理器界面人工验收**——自动化只到"Shell 对每个尺寸都返回新图"，到不了"屏幕上是新图"。这是唯一验收缺口。若用户反馈仍不生效，先问**视图大小档位**（小/中/大/超大图标）与是否按过 F5，以区分"尺寸没覆盖"还是"界面刷新时机"。
+2. 批量生成缩略图。
+3. 已有旧缩略图**不会自动重算**，需重新点一次「生成缩略图」（若在意可考虑"批量重算"）。
+4. 卸载**不清**缩略图缓存（随"删除应用数据"勾选项一起删）——刻意如此。
+
+**必须记住的约束**
+- 缓存只写 `<home>/.model-viewer/app/thumbs`，**绝不改动用户模型目录**；缓存键/元数据字段改动 = 旧缓存全部失效，`model-thumb-core` 与两侧必须同步。
+- 只有**生成过**的模型有缩略图/预览（用户明确选择的形态）；Web 预览无此能力。
+- 该能力**仅 Windows**。
+- **两个能力两个 CLSID**：缩略图 `{7D3B9C14-…}`、预览 `{4A8C2F91-…}`，同 Dll 按 `rclsid` 分派；两个都必须带 `DisableProcessIsolation=1`。
+- **刷新缩略图唯一有效路径**：`IThumbnailStreamCache::SetThumbnailStream`（CLSID `{CBE0FED3-…}`，`windows` crate 常量名 `ThumbnailStreamCache`），**且必须逐档位写**（键含尺寸）。所有 `SHChangeNotify` 变体实测无效，不要再试。
+- `src-tauri/resources/model_thumb_shell.dll` 是构建产物、已 gitignore；由 `scripts/build-thumbnail-shell.mjs` 构建后复制。
+- 从源码运行需手动跑 `scripts/register-thumbnail.ps1`；装机版无需额外操作。
+- 验证入口（`src-tauri/crates/model-thumb-shell`）：`shell_probe`（缩略图 e2e）、`controlled_probe`、`dib_probe`、`preview_probe`（预览窗格像素）、`push_cache_probe`（写 Shell 缓存）、`real_model_probe`（真实模型/单尺寸）、`size_probe`（尺寸维度定案）、`multi_size_probe`（尺寸清单完整性 + 逐尺寸回归）、`real_model_multi_size_probe`（真实模型全档位，前后备份还原用户缓存）、`bust_probe`（否定实验，**已 `#[ignore]`**）。跑前必须先注册 DLL；预览测试须 `ShowWindow` + 泵消息队列。
+- **排查"加载卡住"先截图**：Tauri 渲染在 `msedgewebview2.exe` 子进程，只看主进程 CPU/内存会严重低估；加载成功路径**无日志**。用 `GetWindowRect` + `PrintWindow` 直接看窗口。
+- 若某台机器不显示缩略图/预览：第一查**文件默认打开程序**，第二查 Explorer 缩略图缓存（F5）。
+
+**环境现状**：版本 **1.1.0**；扩展随安装包装到 `D:\Programs\ModelViewer\`，注册在 HKCU；用户真实缩略图缓存（7 个模型）完好；测试残留 `.mv-*` 目录与 fixture 缓存条目已清理。
 
 ## 备注 Notes
 
