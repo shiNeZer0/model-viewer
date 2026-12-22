@@ -117,6 +117,9 @@ pub fn run() {
             commands::asset::list_asset_grants,
             commands::asset::revoke_asset_grants,
             commands::screenshot::save_screenshot,
+            commands::thumbnail::save_model_thumbnail,
+            commands::thumbnail::delete_model_thumbnail,
+            commands::thumbnail::thumbnail_cache_stats,
             commands::environment::store_environment_map,
             open_request::startup_model_path,
         ])

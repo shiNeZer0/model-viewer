@@ -45,6 +45,18 @@ pub fn environment_dir() -> Result<PathBuf, String> {
     Ok(app_dir()?.join("env"))
 }
 
+/// 缩略图缓存目录：`<应用数据目录>/thumbs`
+///
+/// 为什么放在应用自己的目录而不是模型旁边：
+/// 1. **不改动用户的模型目录** —— 往别人的项目文件夹里塞 PNG 是不可接受的副作用；
+/// 2. 资源管理器要按"模型路径 → 缓存文件"查到它，必须有一个**跨会话固定**的位置；
+/// 3. 卸载时随应用数据目录一起清理，不留孤儿文件。
+///
+/// 目录名与 `model_thumb_core::CACHE_DIR_NAME` 必须一致（Shell 扩展侧按同一约定查找）。
+pub fn thumbnail_dir() -> Result<PathBuf, String> {
+    Ok(app_dir()?.join("thumbs"))
+}
+
 /// 确保目录存在（仅用于应用自己的数据目录，用户选的路径一律不自动创建）
 pub fn ensure_dir(dir: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|error| {
@@ -73,6 +85,18 @@ mod tests {
         let Ok(app) = app_dir() else { return };
         let env = environment_dir().unwrap();
         assert_eq!(env, app.join("env"));
+    }
+
+    #[test]
+    fn 缩略图目录是应用数据目录的子目录且与core约定一致() {
+        let Ok(app) = app_dir() else { return };
+        let thumbs = thumbnail_dir().unwrap();
+        assert_eq!(thumbs, app.join("thumbs"));
+        // 目录名必须与共享契约 crate 一致：Shell 扩展按同一个名字查找
+        assert_eq!(
+            thumbs.file_name().and_then(|name| name.to_str()),
+            Some(model_thumb_core::CACHE_DIR_NAME)
+        );
     }
 
     #[test]

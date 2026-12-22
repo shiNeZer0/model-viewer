@@ -3,3 +3,4 @@
 pub mod asset;
 pub mod environment;
 pub mod screenshot;
+pub mod thumbnail;
