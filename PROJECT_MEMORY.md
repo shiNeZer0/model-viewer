@@ -1624,6 +1624,30 @@ save_screenshot 完成: 飞机发动机2-20261211-085433@3x.png（8257339 字节
 ## 未验证
 
 未在真实资源管理器界面人工确认（自动化只到"Shell 对每个尺寸都返回新图"这一层）。若仍不生效，需用户告知当时的**视图大小档位**与是否按过 F5，以区分"尺寸没覆盖"还是"界面刷新时机"。
+- [2026-12-22 14:31] [工作记录] 缩略图与预览窗格工作已提交推送（81ec24a..5a2b7be，4 个提交），Linux 改动按用户选择留在工作区 — 把缩略图/预览窗格整轮工作提交并推送到 `origin/main`（`81ec24a..5a2b7be`），按职责拆成 4 个提交：
+
+| 提交 | 内容 |
+|---|---|
+| `c71c600` feat(thumbnail) | Shell 扩展两个 crate（`model-thumb-core` 共享缓存契约 + `model-thumb-shell` 的 `IThumbnailProvider`/`IPreviewHandler`）、`build-thumbnail-shell.mjs`、`register-thumbnail.ps1`、`windows/thumbnail-hooks.nsh`、10 个测试文件 |
+| `d19e05f` feat(thumbnail) | 应用侧 `commands/thumbnail.rs`（生成/删除/统计）、安装器集成、`windows = 0.61` 依赖、版本号 1.0.0→1.1.0 |
+| `da3490a` feat(viewer) | 工具条「生成缩略图」、`captureImage` 正方形取景、删除多余「正在打开」toast、平台层 `THUMBNAIL_UNSUPPORTED` |
+| `5a2b7be` docs | 设计文档 §51/§52、README 章节、`.gitignore` 两项 |
+
+本地 `HEAD` 与 `origin/main` 均为 `5a2b7be`，已核对一致。提交前跑过全量：`pnpm test` 614/614（53 文件）、`cargo test` 79/79。
+
+## 关键决定
+
+1. **`.acl-recovery/` 加入 `.gitignore`，不入库**。它含本机绝对路径（`E:\AI-Coding\model-viewer\src-tauri`）与用户 SID（`S-1-4-…`），是 DSH 沙箱 ACL 修复的环境产物，换机器即无意义且泄露本机目录结构。
+2. **`src-tauri/resources/model_thumb_shell.dll` 继续不入库**（275 KB 编译产物，源码在 `crates/` 下）。
+3. **Linux 两项改动经询问后按用户选择保留在工作区、不提交**：`src-tauri/src/open_request.rs`（`percent_decode` + 6 测试）与 `src-tauri/tauri.linux.conf.json`（deb/appimage + 7 条 mimeType 关联）。这两项对 Windows 完全惰性，但仍未经任何实机验证。
+
+## 提交前审查发现
+
+- 敏感词扫描（password/secret/token/api_key）在 `PROJECT_MEMORY.md` 命中，逐条核对确认是**历史叙述文字**（记录"VM 需要用户名密码但未猜测"这类事实），不是真实凭证，可入库。
+
+## 未验证
+
+缩略图刷新仍需用户在真实资源管理器里实操确认（自动化只到"Shell 对每个尺寸都返回新图"）。Linux 支持仍未实机验证。
 
 ## 经验教训 Lessons Learned
 
@@ -3343,6 +3367,35 @@ Explorer 的 ThumbCache 以「**源文件**路径 + 修改时间 + 大小」为�
 已有 `LoadingOverlay`（文件名 + 进度 + 取消按钮）时，不要再加固定时长的 toast。固定时长与真实加载时长必然不同步：小文件时模型已上屏 toast 还挂着，大文件时 toast 早消失而模型没出来——两种都像卡死。**进度类反馈只留一个来源。**
 
 适用范围：Windows 11 26200 + Tauri 2 实测。若将来缓存键规则或图标档位变化需重测。
+- [2026-12-22 14:35] [经验教训] 提交推送的可复用做法：Windows 下 -F 需临时文件、三项提交前审查、四段式提交粒度 — 本仓库（`E:\AI-Coding\model-viewer`）**提交与推送的可复用做法**，均为实测：
+
+## Git 环境事实
+- 远端 `origin` = `git@github.com:shiNeZer0/model-viewer.git`，**SSH 协议，推送无沙箱拦截**。
+- 分支 `main`；推送命令 `git push origin main` 直接可用。
+
+## 提交前必做的三项审查
+1. **敏感信息扫描**：`git diff | Select-String -Pattern 'password|secret|token|api[_-]?key|BEGIN.*PRIVATE'`。
+   注意**会有假阳性**：`PROJECT_MEMORY.md` 里记录"VM 需要用户名密码但未尝试猜测"这类**叙述性文字**会被命中，逐条核对确认是叙述而非真实凭证才可入库。
+2. **环境产物排查**：本仓库出现过 `.acl-recovery/`（含本机绝对路径 + 用户 SID）、`src-tauri/resources/model_thumb_shell.dll`（编译产物）——都应 `gitignore` 而非入库。
+3. **跑全量测试**：`pnpm test` + `cargo test`，未跑不得声称作完成。
+
+## Windows PowerShell 下写多行 commit message 的坑
+`git commit -F - @'...'@` 这种 here-string 管道写法**会失败**：
+报 `error: pathspec '...' did not match any file(s) known to git`（整段消息被当成 pathspec）。
+**可靠做法**：先把消息 `write` 到一个临时文件（如 `.git-msg2.txt`），再 `git commit -q -F .git-msg2.txt`，提交后删除临时文件。
+
+## 提交粒度
+按职责拆，本仓库实测好用的四段式：
+1. 新增 crate / 扩展本体
+2. 应用侧后端命令 + 依赖 + 安装器集成
+3. 前端界面与交互
+4. 文档（设计文档 / README / .gitignore）
+
+注意：同一文件的改动若跨多个职责，要么拆前先 `git add -p`，要么归到最主要的那一批；分批 `git add` 时容易误带（本轮就把 `tauri.linux.conf.json` 误加进后端批次，用 `git restore --staged <file>` 撤出）。
+
+## 边界
+- PowerShell 输出里的 `warning: LF will be replaced by CRLF` 是仓库既有换行策略的提示，不影响提交，可用 `Select-String -NotMatch 'LF will be replaced'` 过滤掉噪声。
+- 未经用户明确要求不提交不推送；本轮是用户明确要求"提交并推送"。
 
 ## 行动指南 Action Guide
 
