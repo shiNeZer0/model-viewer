@@ -391,23 +391,18 @@ export function computeBoneEdges(bones, { fallbackLength = 1, parentMap = null }
       continue
     }
 
-    // 叶子：沿"父 → 自身"方向等长延长，让末端也有一截八面体（与旧版连线一致）
-    const parentEntry = byBone.get(parents.get(bone))
-    if (parentEntry) {
-      const direction = new Vector3().subVectors(head, parentEntry.head)
-      const length = direction.length()
-      if (length > 1e-6) {
-        edges.push({
-          bone,
-          child: null,
-          head: head.clone(),
-          tail: head.clone().add(direction),
-          length,
-          kind: 'leaf',
-        })
-        continue
-      }
-    }
+    /*
+     * 叶子骨骼（没有子级）**不再延长一段**。
+     *
+     * 为什么：按边绘制之后，`父 → 自身`这条边已经画出了这根骨骼的位置与朝向
+     * （例如 Head→HeadTop_End 的八面体就终止在 HeadTop_End 上）。此时再沿着
+     * 同一方向往外延长一段，等于在同一位置又画一根不存在的骨骼 ——
+     * 用户看到的就是"头顶、指尖、脚尖多出来一截"。
+     *
+     * 早期保留延长是为了让"孤零零的叶子"也有可见形状；但那属于上一种数据情形
+     * （没有任何父/子关系的骨骼），由下面的 isolated 分支负责。
+     */
+    if (byBone.has(parents.get(bone))) continue
 
     // 真正孤立：兜底一段，方向从重心向外（比一律 +Y 更接近真实骨架）
     const outward = new Vector3().subVectors(head, centroid)

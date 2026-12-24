@@ -206,21 +206,28 @@ describe('计算骨骼端点（按边 / 叶子延长 / 兜底）', () => {
     )
   })
 
-  it('叶子骨骼沿自身相对父骨骼的方向等长延长', () => {
+  /*
+   * 叶子骨骼**不再延长**：`父 → 自身`那条边已经画出了它的位置与朝向，
+   * 再沿同方向延长就是在画一根不存在的骨骼（用户看到"头顶/指尖/脚尖多一截"）。
+   */
+  it('叶子骨骼不额外延长，只由父级指向它的那条边代表', () => {
     const root = new Group()
     const a = new Bone()
     a.position.set(0, 0, 0)
     const b = new Bone()
-    b.position.set(3, 4, 0) // 长度 5，方向 (0.6, 0.8, 0)
+    b.position.set(3, 4, 0)
     a.add(b)
     root.add(a)
     root.updateWorldMatrix(true, true)
 
-    const leaf = computeBoneEdges(collectBones(root)).find((item) => item.bone === b)
-    // 沿同一方向再延长 5 → (6, 8, 0)
-    expect(leaf.tail.x).toBeCloseTo(6, 6)
-    expect(leaf.tail.y).toBeCloseTo(8, 6)
-    expect(leaf.length).toBeCloseTo(5, 6)
+    const edges = computeBoneEdges(collectBones(root))
+    // 只有 a→b 一条边，没有 b 的延长边
+    expect(edges).toHaveLength(1)
+    expect(edges[0].bone).toBe(a)
+    expect(edges[0].child).toBe(b)
+    expect(edges[0].tail.toArray()).toEqual([3, 4, 0])
+    // 不应存在以 b 为起点的边
+    expect(edges.filter((edge) => edge.bone === b)).toEqual([])
   })
 
   it('单根骨骼推导不出方向时用 fallbackLength 兜底，仍然有长度', () => {
@@ -635,7 +642,7 @@ describe('BoneOverlay', () => {
     expect(overlay.update()).toEqual({ bones: 0, segments: 0 })
   })
 
-  it('attach 后显示时按八面体画出骨骼线（每根骨骼 12 条线段）', () => {
+  it('attach 后显示时按边画出八面体（n 根骨骼的链有 n-1 条边）', () => {
     const scene = new Scene()
     const overlay = new BoneOverlay(scene)
     const { root } = buildBoneOnlyModel({ bones: 3 })
@@ -644,9 +651,10 @@ describe('BoneOverlay', () => {
     overlay.setVisible(true)
 
     expect(overlay.boneCount).toBe(3)
-    expect(overlay.drawn).toEqual({ bones: 3, segments: 3 * BONE_EDGE_COUNT })
+    // 3 根骨骼串成链 → 2 条边（末端骨骼不再额外延长一段）
+    expect(overlay.drawn).toEqual({ bones: 2, segments: 2 * BONE_EDGE_COUNT })
     expect(overlay.group.visible).toBe(true)
-    expect(overlay.lineGeometry.drawRange.count).toBe(3 * BONE_EDGE_COUNT * 2)
+    expect(overlay.lineGeometry.drawRange.count).toBe(2 * BONE_EDGE_COUNT * 2)
   })
 
   /*
@@ -699,12 +707,13 @@ describe('BoneOverlay', () => {
     const { root, bones } = buildBoneOnlyModel({ bones: 3 })
     overlay.attach(root)
     overlay.setVisible(true)
-    expect(overlay.drawn.bones).toBe(3)
+    // 3 根骨骼串成链 → 2 条边
+    expect(overlay.drawn.bones).toBe(2)
 
-    // 隐藏末端的 head：它自己不再画
+    // 隐藏末端的 head：指向它的那条边随之消失，只剩 1 条
     bones[2].visible = false
     overlay.update()
-    expect(overlay.drawn.bones).toBe(2)
+    expect(overlay.drawn.bones).toBe(1)
   })
 
   it('隐藏中间骨骼会连带隐藏整棵子树（父级隐藏即子树不可见）', () => {
@@ -716,7 +725,10 @@ describe('BoneOverlay', () => {
 
     bones[1].visible = false
     overlay.update()
-    // 只剩根骨骼
+    /*
+     * 隐藏中间骨骼后，可见骨骼只剩 bone-0 与 bone-2；
+     * 拓扑推断会为它们连一条边（父级被隐藏不应让整条链断掉），因此是 1 条边。
+     */
     expect(overlay.drawn.bones).toBe(1)
   })
 
@@ -734,7 +746,8 @@ describe('BoneOverlay', () => {
 
     overlay.setVisible(true)
     expect(overlay.group.visible).toBe(true)
-    expect(overlay.drawn.bones).toBe(2)
+    // 2 根骨骼串成链 → 1 条边
+    expect(overlay.drawn.bones).toBe(1)
   })
 
   it('detach 后不再绘制，也不残留旧模型的顶点范围', () => {
@@ -864,22 +877,22 @@ describe('computeBoneEdges（按边生成，分叉点不丢分支）', () => {
     expect(fromHand).toHaveLength(5)
   })
 
-  it('叶子骨骼沿父方向延长出一小截（末端也有八面体，与旧版连线一致）', () => {
+  it('末端骨骼（头顶/指尖/脚尖）不再额外画一段', () => {
     const root = new Group()
-    const a = new Bone()
-    a.position.set(0, 0, 0)
-    const b = new Bone()
-    b.position.set(0, 2, 0) // 末端
-    a.add(b)
-    root.add(a)
+    const head = new Bone()
+    head.position.set(0, 0, 0)
+    const headTopEnd = new Bone()
+    headTopEnd.name = 'HeadTop_End'
+    headTopEnd.position.set(0, 2, 0)
+    head.add(headTopEnd)
+    root.add(head)
     root.updateWorldMatrix(true, true)
 
     const edges = computeBoneEdges(collectBones(root))
-    const leafEdge = edges.find((edge) => edge.bone === b)
-    expect(leafEdge.kind).toBe('leaf')
-    // head 在 y=2，沿父方向(+Y)再延长 2 → tail 在 y=4
-    expect(leafEdge.tail.toArray()).toEqual([0, 4, 0])
-    expect(leafEdge.length).toBeCloseTo(2, 6)
+    // 只有 Head→HeadTop_End 一条；HeadTop_End 之上不应再冒出多余骨骼
+    expect(edges).toHaveLength(1)
+    expect(edges[0].tail.toArray()).toEqual([0, 2, 0])
+    expect(edges.some((edge) => edge.kind === 'leaf')).toBe(false)
   })
 
   it('穿透非骨骼节点后，边仍然连成链', () => {
@@ -925,8 +938,8 @@ describe('computeBoneEdges（按边生成，分叉点不丢分支）', () => {
 
     overlay.attach(root)
     overlay.setVisible(true)
-    // 3 条分叉边 + 3 根末端骨骼的延长边 = 6 个八面体
-    expect(overlay.drawn.bones).toBe(6)
-    expect(overlay.drawn.segments).toBe(6 * BONE_EDGE_COUNT)
+    // 只有 3 条分叉边：末端骨骼不再额外延长，因此是 3 个八面体
+    expect(overlay.drawn.bones).toBe(3)
+    expect(overlay.drawn.segments).toBe(3 * BONE_EDGE_COUNT)
   })
 })
