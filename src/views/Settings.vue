@@ -204,6 +204,13 @@
           </el-descriptions-item>
         </el-descriptions>
       </el-card>
+
+      <!--
+        更新日志：内容来自 src/constants/changelog.js（与仓库根的 CHANGELOG.md 保持一致）。
+        单独成组件，Settings.vue 只负责放进页面 —— 这里已经有足够的配置项，
+        再把一份版本历史内联进来会让这个文件难以扫读。
+      -->
+      <ChangelogPanel :current-version="appVersion" />
     </el-main>
   </el-container>
 </template>
@@ -213,6 +220,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
+import ChangelogPanel from '../components/panels/ChangelogPanel.vue'
 import { THEME_MODES } from '../core/theme.js'
 import { capabilities, isTauri, listGrants, revokeGrants } from '../platform/index.js'
 import { useAnimationStore } from '../stores/animationStore.js'
