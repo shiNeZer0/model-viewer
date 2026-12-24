@@ -19,7 +19,7 @@ import {
   collectBones,
   collectVisibleBones,
   computeBoneBox,
-  computeBoneSegments,
+  computeBoneEdges,
   dedupeBones,
   hasRenderableGeometry,
   measureModelBox,
@@ -178,30 +178,13 @@ describe('computeBoneBox / measureModelBox', () => {
  * 八面体骨骼的核心：three 的 Bone 只有位置（head），没有 Blender 那样的 tail，
  * 因此"朝向与长度"必须推导。下面覆盖三条推导路径与它们的优先级。
  */
-describe('computeBoneSegments（推导 head/tail）', () => {
-  it('有子骨骼时 tail 落在子骨骼位置（骨骼为驱动子骨骼而存在）', () => {
-    const { root, bones } = buildBoneOnlyModel({ bones: 3 })
-    const segments = computeBoneSegments(collectBones(root))
-    const [first, second, third] = segments
-
-    // bone-0 在 y=1，其子 bone-1 在 y=2
-    expect(first.head.toArray()).toEqual([0, 1, 0])
-    expect(first.tail.toArray()).toEqual([0, 2, 0])
-    expect(first.length).toBeCloseTo(1, 6)
-    expect(second.tail.toArray()).toEqual([0, 3, 0])
-    // 末端的 bone-2 无子骨骼，走"沿父方向延长"
-    expect(third.head.toArray()).toEqual([0, 3, 0])
-    expect(third.tail.toArray()).toEqual([0, 4, 0])
-    expect(bones).toHaveLength(3)
-  })
-
+describe('计算骨骼端点（按边 / 叶子延长 / 兜底）', () => {
   /*
-   * 早期实现用"子骨骼位置均值"当 tail，实测在真实绑定骨架上不合格：
-   * 骨盆这类分叉节点的均值会落在各子骨骼中间，长度被压得很短甚至趋近 0，
-   * 看起来像骨骼缩成一团。现在改成取**方向最接近均值方向的那个真实子骨骼**，
-   * 长度与朝向都稳定，且 tail 落在真实骨骼位置上（首尾相连）。
+   * 分叉点：按边绘制后，**每个子骨骼各自得到一条边**，因此不存在"选哪一个"的问题。
+   * （历史：曾用"子骨骼均值"当 tail，会把骨盆压成很短一段；
+   *   后来又改成"挑一个子骨骼"，则必然丢掉其它分支 —— 两者都被用户否掉了。）
    */
-  it('多个子骨骼时 tail 落在最接近平均方向的那个子骨骼上（不是算术均值）', () => {
+  it('多个子骨骼时每个子骨骼各得一条边（不再"挑一个"）', () => {
     const root = new Group()
     const parent = new Bone()
     parent.position.set(0, 0, 0)
@@ -213,12 +196,14 @@ describe('computeBoneSegments（推导 head/tail）', () => {
     root.add(parent)
     root.updateWorldMatrix(true, true)
 
-    const segment = computeBoneSegments(collectBones(root)).find((item) => item.bone === parent)
-    // 均值方向约 (0.49, 0.87)；childB (0.2,2) 与它更一致，故 tail 落在 childB
-    expect(segment.tail.x).toBeCloseTo(0.2, 6)
-    expect(segment.tail.y).toBeCloseTo(2, 6)
-    // 长度必须是真实骨骼间距，而不是趋于 0 的一小段
-    expect(segment.length).toBeCloseTo(Math.hypot(0.2, 2), 6)
+    const fromParent = computeBoneEdges(collectBones(root)).filter(
+      (edge) => edge.bone === parent,
+    )
+    // 两条分支、两条边，长度分别是真实的骨骼间距
+    expect(fromParent).toHaveLength(2)
+    expect(fromParent.map((edge) => edge.length).sort()).toEqual(
+      [1, Math.hypot(0.2, 2)].sort((a, b) => a - b),
+    )
   })
 
   it('叶子骨骼沿自身相对父骨骼的方向等长延长', () => {
@@ -231,7 +216,7 @@ describe('computeBoneSegments（推导 head/tail）', () => {
     root.add(a)
     root.updateWorldMatrix(true, true)
 
-    const leaf = computeBoneSegments(collectBones(root)).find((item) => item.bone === b)
+    const leaf = computeBoneEdges(collectBones(root)).find((item) => item.bone === b)
     // 沿同一方向再延长 5 → (6, 8, 0)
     expect(leaf.tail.x).toBeCloseTo(6, 6)
     expect(leaf.tail.y).toBeCloseTo(8, 6)
@@ -244,12 +229,12 @@ describe('computeBoneSegments（推导 head/tail）', () => {
     root.add(only)
     root.updateWorldMatrix(true, true)
 
-    const segment = computeBoneSegments(collectBones(root), { fallbackLength: 2 })[0]
+    const segment = computeBoneEdges(collectBones(root), { fallbackLength: 2 })[0]
     expect(segment.length).toBeCloseTo(2, 6)
     expect(segment.tail.distanceTo(segment.head)).toBeCloseTo(2, 6)
   })
 
-  it('子骨骼与自身重合（退化绑定）时不当成有效子骨骼，继续走兜底', () => {
+  it('子骨骼与自身重合（退化绑定）时不会产生零长度边', () => {
     const root = new Group()
     const a = new Bone()
     const b = new Bone() // 位置与 a 完全相同
@@ -257,15 +242,14 @@ describe('computeBoneSegments（推导 head/tail）', () => {
     root.add(a)
     root.updateWorldMatrix(true, true)
 
-    const segment = computeBoneSegments(collectBones(root), { fallbackLength: 3 }).find(
-      (item) => item.bone === a,
-    )
-    expect(segment.length).toBeCloseTo(3, 6)
+    const edges = computeBoneEdges(collectBones(root), { fallbackLength: 3 })
+    // 重合的父子之间不产生边（长度为 0 的八面体没有意义），但兜底边仍然存在
+    expect(edges.every((edge) => edge.length > 1e-6)).toBe(true)
   })
 
   it('空输入返回空数组，不抛错', () => {
-    expect(computeBoneSegments([])).toEqual([])
-    expect(computeBoneSegments(null)).toEqual([])
+    expect(computeBoneEdges([])).toEqual([])
+    expect(computeBoneEdges(null)).toEqual([])
   })
 
   /*
@@ -294,19 +278,19 @@ describe('computeBoneSegments（推导 head/tail）', () => {
     wrap(arm, 'forearm', [1, 0, 0])
     root.updateWorldMatrix(true, true)
 
-    const segments = computeBoneSegments(collectBones(root))
-    // 一根都不该落到兜底（hasChain=false 即孤立）
-    expect(segments.filter((item) => !item.hasChain)).toEqual([])
+    const edges = computeBoneEdges(collectBones(root))
+    // 一根都不该落到兜底（isolated 即完全孤立）
+    expect(edges.filter((edge) => edge.kind === 'isolated')).toEqual([])
 
-    const byName = new Map(segments.map((item) => [item.bone.name, item]))
-    // 每根骨骼的 tail 必须正好落在子骨骼的 head 上（首尾相连）
-    expect(byName.get('hips').tail.toArray()).toEqual([0, 1, 0])
-    expect(byName.get('spine').tail.toArray()).toEqual([0, 2, 0])
-    expect(byName.get('chest').tail.toArray()).toEqual([1, 2, 0])
-    expect(byName.get('arm').tail.toArray()).toEqual([2, 2, 0])
+    // 每条父子边都必须首尾相接：父骨骼位置 = head，子骨骼位置 = tail
+    const byBone = new Map(edges.map((edge) => [edge.bone.name, edge]))
+    expect(byBone.get('hips').tail.toArray()).toEqual([0, 1, 0])
+    expect(byBone.get('spine').tail.toArray()).toEqual([0, 2, 0])
+    expect(byBone.get('chest').tail.toArray()).toEqual([1, 2, 0])
+    expect(byBone.get('arm').tail.toArray()).toEqual([2, 2, 0])
   })
 
-  it('根骨骼即使 chainDepth=0 也不被当成孤立骨骼（否则正确 tail 会被重心方向覆盖）', () => {
+  it('根骨骼不被当成孤立骨骼（它的边指向子骨骼，而不是被重心方向改写）', () => {
     const root = new Group()
     const a = new Bone()
     a.name = 'a'
@@ -317,10 +301,9 @@ describe('computeBoneSegments（推导 head/tail）', () => {
     root.add(a)
     root.updateWorldMatrix(true, true)
 
-    const segment = computeBoneSegments(collectBones(root)).find((item) => item.bone === a)
-    expect(segment.chainDepth).toBe(0) // 根骨骼本来就没有父级
-    expect(segment.hasChain).toBe(true) // 但它有子级，是有连接的一环
-    expect(segment.tail.toArray()).toEqual([0, 1, 0]) // 不能被"从重心向外"改写
+    const edge = computeBoneEdges(collectBones(root)).find((item) => item.bone === a)
+    expect(edge.kind).toBe('edge') // 不是 isolated
+    expect(edge.tail.toArray()).toEqual([0, 1, 0]) // 指向子骨骼，未被改写
   })
 
   it('扁平骨架（所有骨骼同一父级）也能推断出连接关系，不再全部兜底', () => {
@@ -341,9 +324,9 @@ describe('computeBoneSegments（推导 head/tail）', () => {
     })
     root.updateWorldMatrix(true, true)
 
-    const segments = computeBoneSegments(collectBones(root))
+    const edges = computeBoneEdges(collectBones(root))
     // 至少不该出现"除根之外全部孤立"的退化
-    expect(segments.filter((item) => item.hasChain).length).toBeGreaterThanOrEqual(3)
+    expect(edges.filter((edge) => edge.kind !== 'isolated').length).toBeGreaterThanOrEqual(3)
   })
 })
 
@@ -390,13 +373,13 @@ describe('dedupeBones（去掉同名同位置的影子骨骼）', () => {
     const unique = dedupeBones(raw)
     expect(unique).toHaveLength(3)
 
-    const segments = computeBoneSegments(unique)
-    expect(segments.filter((item) => !item.hasChain)).toEqual([])
+    const edges = computeBoneEdges(unique)
+    expect(edges.filter((edge) => edge.kind === 'isolated')).toEqual([])
     /*
-     * 首尾相连：bone-0 的 tail 落在 bone-1 的 head 上。
+     * 首尾相连：bone-0 的边从 bone-0 指向 bone-1。
      * 每根骨骼相对父级 +1，因此世界坐标依次是 y=1、2、3。
      */
-    const byName = new Map(segments.map((item) => [item.bone.name, item]))
+    const byName = new Map(edges.map((edge) => [edge.bone.name, edge]))
     expect(byName.get('bone-0').head.toArray()).toEqual([0, 1, 0])
     expect(byName.get('bone-0').tail.toArray()).toEqual([0, 2, 0])
     expect(byName.get('bone-1').tail.toArray()).toEqual([0, 3, 0])
@@ -498,17 +481,19 @@ describe('dedupeBones（去掉同名同位置的影子骨骼）', () => {
     }
     root.updateWorldMatrix(true, true)
 
-    const segment = computeBoneSegments(collectBones(root)).find((item) => item.bone === hips)
-    // tail 必须落在脊柱上（主干），而不是任一条腿
-    expect(segment.tail.toArray()).toEqual([0, 1, 0])
+    /*
+     * 按边绘制后不再需要"选主干"：脊柱与两条腿各自得到一条边，
+     * 因此既不会丢分支，也不存在"脊柱被腿抢走"的问题。
+     */
+    const fromHips = computeBoneEdges(collectBones(root)).filter((edge) => edge.bone === hips)
+    expect(fromHips).toHaveLength(3)
+    expect(new Set(fromHips.map((edge) => edge.child.name))).toEqual(
+      new Set(['spine', 'leftUpLeg', 'rightUpLeg']),
+    )
   })
 
-  it('有父方向时按"更顺延父方向"选主干：胸口连脖子而不是肩膀', () => {
+  it('胸口同时连脖子与双肩：三条边都在，不存在"主干被抢走"', () => {
     const root = new Group()
-    /*
-     * 必须让 spine2 处在链条中间（有父方向），否则它会走"根骨骼按子树规模"分支，
-     * 测不到这里想验证的"顺延父方向"逻辑。
-     */
     const spine1 = new Bone()
     spine1.name = 'spine1'
     spine1.position.set(0, 0, 0)
@@ -516,22 +501,20 @@ describe('dedupeBones（去掉同名同位置的影子骨骼）', () => {
 
     const spine2 = new Bone()
     spine2.name = 'spine2'
-    spine2.position.set(0, 1, 0) // 相对 spine1 正上方 → 父方向是 +Y
+    spine2.position.set(0, 1, 0)
     spine1.add(spine2)
 
-    // 脖子：正上方，完全顺延（dot = 1）
     const neck = new Bone()
     neck.name = 'neck'
     neck.position.set(0, 1, 0)
     spine2.add(neck)
 
-    // 左右肩：横向偏一点（dot ≈ 0.87），但子树更大
     for (const side of [-1, 1]) {
       const shoulder = new Bone()
       shoulder.name = side < 0 ? 'leftShoulder' : 'rightShoulder'
       shoulder.position.set(side * 0.5, 1, 0)
       spine2.add(shoulder)
-      // 给肩加很多子孙，模拟"子树更大"，验证它不会因此抢走主干
+      // 给肩加很多子孙：按边绘制后它不该再"抢走"主干
       let cursor = shoulder
       for (let index = 0; index < 12; index += 1) {
         const next = new Bone()
@@ -542,14 +525,14 @@ describe('dedupeBones（去掉同名同位置的影子骨骼）', () => {
     }
     root.updateWorldMatrix(true, true)
 
-    const segment = computeBoneSegments(collectBones(root)).find((item) => item.bone === spine2)
-    /*
-     * tail 必须落在脖子上（更顺延），而不是子孙更多的肩膀。
-     * 世界坐标：spine1 在 y=0，spine2 在 y=1，neck 相对 spine2 再 +1 → y=2。
-     */
-    expect(segment.tail.toArray()).toEqual([0, 2, 0])
-    // 确认没有连到肩膀（肩膀的世界坐标是 x=±1.5）
-    expect(Math.abs(segment.tail.x)).toBeLessThan(1e-6)
+    const fromSpine2 = computeBoneEdges(collectBones(root)).filter(
+      (edge) => edge.bone === spine2,
+    )
+    // 脖子与双肩各得一条边：不选主干，因此三个分支都不会丢
+    expect(fromSpine2).toHaveLength(3)
+    expect(new Set(fromSpine2.map((edge) => edge.child.name))).toEqual(
+      new Set(['neck', 'leftShoulder', 'rightShoulder']),
+    )
   })
 
   it('空输入与单元素输入直接返回，不抛错', () => {
@@ -814,5 +797,136 @@ describe('BoneOverlay', () => {
     // 骨骼是结构信息：被网格包住也要看得见
     expect(overlay.lines.material.depthTest).toBe(false)
     expect(overlay.lines.material.depthWrite).toBe(false)
+  })
+})
+
+/*
+ * 按"边"绘制 —— 本项目最重要的一次修正。
+ *
+ * 用户明确说过"这一版的骨骼线连接是最合适的，只需要把线改为骨骼形状"。
+ * 旧版连线之所以完全正确，是因为它**为每一对父子关系都画一条线**：
+ * 分叉点（骨盆、胸口、手掌）会向每条分支各伸一条，天然不丢。
+ *
+ * 而"每根骨骼推导一个 tail"的做法在分叉点只能挑一个子骨骼，其余分支必然消失 ——
+ * 这正是用户连续三轮反馈"还是缺少"的总根源。
+ */
+describe('computeBoneEdges（按边生成，分叉点不丢分支）', () => {
+  it('分叉点有几个子骨骼就画几条边，一条都不丢', () => {
+    const root = new Group()
+    const hips = new Bone()
+    hips.name = 'hips'
+    hips.position.set(0, 0, 0)
+    root.add(hips)
+
+    // 脊柱 + 左右腿，共 3 条分支
+    const branches = [
+      { name: 'spine', position: [0, 1, 0] },
+      { name: 'leftUpLeg', position: [0.2, -1, 0] },
+      { name: 'rightUpLeg', position: [-0.2, -1, 0] },
+    ]
+    for (const spec of branches) {
+      const bone = new Bone()
+      bone.name = spec.name
+      bone.position.set(...spec.position)
+      hips.add(bone)
+    }
+    root.updateWorldMatrix(true, true)
+
+    const edges = computeBoneEdges(collectBones(root))
+    const fromHips = edges.filter((edge) => edge.bone === hips)
+    // 关键断言：三条分支都必须有各自的边
+    expect(fromHips).toHaveLength(3)
+    expect(new Set(fromHips.map((edge) => edge.child.name))).toEqual(
+      new Set(['spine', 'leftUpLeg', 'rightUpLeg']),
+    )
+    // 每条边的端点就是父子骨骼的位置（首尾相连）
+    for (const edge of fromHips) {
+      expect(edge.head.toArray()).toEqual([0, 0, 0])
+      expect(edge.kind).toBe('edge')
+    }
+  })
+
+  it('手掌这种五指分叉：5 条边全覆盖', () => {
+    const root = new Group()
+    const hand = new Bone()
+    hand.name = 'hand'
+    hand.position.set(0, 0, 0)
+    root.add(hand)
+    for (let finger = 0; finger < 5; finger += 1) {
+      const bone = new Bone()
+      bone.name = `finger${finger}`
+      bone.position.set(finger * 0.1 - 0.2, 1, 0)
+      hand.add(bone)
+    }
+    root.updateWorldMatrix(true, true)
+
+    const fromHand = computeBoneEdges(collectBones(root)).filter((edge) => edge.bone === hand)
+    expect(fromHand).toHaveLength(5)
+  })
+
+  it('叶子骨骼沿父方向延长出一小截（末端也有八面体，与旧版连线一致）', () => {
+    const root = new Group()
+    const a = new Bone()
+    a.position.set(0, 0, 0)
+    const b = new Bone()
+    b.position.set(0, 2, 0) // 末端
+    a.add(b)
+    root.add(a)
+    root.updateWorldMatrix(true, true)
+
+    const edges = computeBoneEdges(collectBones(root))
+    const leafEdge = edges.find((edge) => edge.bone === b)
+    expect(leafEdge.kind).toBe('leaf')
+    // head 在 y=2，沿父方向(+Y)再延长 2 → tail 在 y=4
+    expect(leafEdge.tail.toArray()).toEqual([0, 4, 0])
+    expect(leafEdge.length).toBeCloseTo(2, 6)
+  })
+
+  it('穿透非骨骼节点后，边仍然连成链', () => {
+    const root = new Group()
+    const wrap = (parent, name, position) => {
+      const wrapper = new Object3D()
+      const bone = new Bone()
+      bone.name = name
+      bone.position.set(...position)
+      wrapper.add(bone)
+      parent.add(wrapper)
+      return bone
+    }
+    const a = wrap(root, 'a', [0, 0, 0])
+    wrap(a, 'b', [0, 1, 0])
+    wrap(a, 'c', [1, 0, 0]) // a 有两个分支
+    root.updateWorldMatrix(true, true)
+
+    const edges = computeBoneEdges(collectBones(root))
+    const fromA = edges.filter((edge) => edge.bone === a)
+    expect(fromA).toHaveLength(2)
+    expect(edges.filter((edge) => edge.kind === 'isolated')).toEqual([])
+  })
+
+  it('空输入返回空数组', () => {
+    expect(computeBoneEdges([])).toEqual([])
+    expect(computeBoneEdges(null)).toEqual([])
+  })
+
+  it('BoneOverlay 按边绘制：3 条分支的骨盆画出 3 个八面体', () => {
+    const scene = new Scene()
+    const overlay = new BoneOverlay(scene)
+    const root = new Group()
+    const hips = new Bone()
+    hips.position.set(0, 0, 0)
+    root.add(hips)
+    for (let index = 0; index < 3; index += 1) {
+      const bone = new Bone()
+      bone.position.set(index - 1, 1, 0)
+      hips.add(bone)
+    }
+    root.updateWorldMatrix(true, true)
+
+    overlay.attach(root)
+    overlay.setVisible(true)
+    // 3 条分叉边 + 3 根末端骨骼的延长边 = 6 个八面体
+    expect(overlay.drawn.bones).toBe(6)
+    expect(overlay.drawn.segments).toBe(6 * BONE_EDGE_COUNT)
   })
 })
