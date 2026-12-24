@@ -255,7 +255,12 @@ impl ThumbnailProvider {
                 );
                 trace("resolve", &format!("key={key} home={:?} lookup={lookup:?}", home));
                 match lookup {
-                    crate::cache::Lookup::Hit(path) => Some(path),
+                    // `Relinked` 是"用户移动/重命名了模型，按文件身份找回了旧路径的图"，
+                    // 对调用方与命中等价 —— 这里若只认 `Hit`，回配就白做了
+                    // （真机踩过：库里的 resolve_thumbnail 能命中，但资源管理器仍无图）。
+                    crate::cache::Lookup::Hit(path) | crate::cache::Lookup::Relinked(path) => {
+                        Some(path)
+                    }
                     _ => None,
                 }
             }

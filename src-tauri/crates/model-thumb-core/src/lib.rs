@@ -10,6 +10,7 @@
 //!
 //! 设计要点：
 //! - **缓存键只看路径**，不看文件内容：同一路径重新生成会覆盖同一组文件，不会无限堆积；
+//!   代价是"移动/重命名文件后缩略图失联"，由 [`pick_relink_candidate`] 在未命中时补救；
 //! - **新鲜度看文件本身**：元数据里记录源文件的 `size_bytes` 与 `modified_ms`，任一不符即视为过期，
 //!   资源管理器回退系统默认图标（而不是显示一张过时的图）；
 //! - **不使用默认哈希器**：`std::collections::hash_map::DefaultHasher` 明确不保证跨版本稳定，
@@ -25,6 +26,19 @@ pub const CACHE_DIR_NAME: &str = "thumbs";
 /// 缩略图边长（像素）。256 是资源管理器常见缩略图尺寸的 2 倍，
 /// 高 DPI 下也不至于糊；再大对抽屉里的观感没有收益，只是白占体积。
 pub const THUMBNAIL_SIZE: u32 = 256;
+
+/// 回配时允许的修改时间偏差（毫秒）。
+///
+/// 取值 2000 的依据：这是**最粗的常见文件系统精度**（FAT/exFAT 的修改时间是 2 秒粒度）。
+/// 跨文件系统复制、网络共享、压缩包解压都可能把时间戳舍入到这个量级附近。
+///
+/// 为什么不干脆放弃 mtime 只用大小：同一个模型的不同版本常常大小相近但不是完全不同，
+/// 而"大小 + 时间窗"两个条件一起用，误配概率极低。2 秒窗内还要"大小完全相同"，
+/// 才可能被当成同一文件。
+///
+/// 为什么不取更大（如 1 小时）：会显著提高"同尺寸且同时间段的另一个模型"被误认的概率，
+/// 而那正是本项目最不想出现的错误（显示错误的图比不显示更误导）。
+pub const RELINK_MTIME_TOLERANCE_MS: u64 = 2_000;
 
 /// 元数据 schema 版本。字段含义变化时递增，旧版本元数据会被当作过期处理。
 pub const SCHEMA_VERSION: u32 = 1;
@@ -116,6 +130,72 @@ pub fn is_fresh(meta: &ThumbnailMeta, current: SourceIdentity) -> bool {
         && meta.image_px > 0
         && meta.source_size_bytes == current.size_bytes
         && meta.source_modified_ms == current.modified_ms
+}
+
+/// 未命中时的"回配"判定：这个模型的缩略图是不是只是**换了路径**？
+///
+/// ## 为什么需要
+///
+/// 缓存键是**路径**的哈希，因此用户把 `a.glb` 从 `D:\x\` 移动到 `D:\y\`（或改名）之后，
+/// 扩展按新路径算出的键在缓存里找不到任何东西 —— 明明图还在磁盘上，却回退成系统默认图标。
+/// 这是路径作键的固有代价。
+///
+/// 补救思路：**同一个文件，大小与修改时间几乎不可能同时被别的文件撞上**。
+/// 于是未命中时去扫一遍缓存目录的元数据，找 `size_bytes` 与 `modified_ms` 都与当前文件
+/// 完全相同的旧记录，把它的图片当作这个文件的缩略图。
+///
+/// ## 为什么"多条匹配就放弃"
+///
+/// 如果一个文件被复制成了两份（大小与修改时间常常完全相同），或者两个文件恰好同大小同时间，
+/// 匹配会不唯一。这时**宁可没有图，也不显示一张可能属于别人的图** ——
+/// 这与 [`is_fresh`] 从严判定的立场一致：错误的图比缺图更误导。
+///
+/// ## 边界
+///
+/// - 纯函数：只做筛选，不读文件系统。调用方负责遍历目录、读出元数据。
+/// - `current` 必须来自**当前文件现场读取**，不能复用旧元数据里的值。
+/// - 返回值是"被选中的那份旧元数据"，调用方据此定位它的图片文件。
+/// - 只接受 `schema_version` 自洽（调用方通常已用 [`validate_meta`] 过滤过）；
+///   这里再判一次是为了不依赖调用顺序。
+///
+/// ## 为什么修改时间要留容差
+///
+/// 实测过：把文件复制到另一个目录后，修改时间会与原来差 **1 毫秒**
+/// （真机案例 `1755399687084` vs `1755399687085`）—— 不同文件系统/网络共享的
+/// 时间戳精度不一样（FAT 是 2 秒、NTFS 是 100 纳秒、SMB 还有自己的舍入），
+/// 精确相等判定会让"明明是同一个文件"回配失败。
+///
+/// 因此用 [`RELINK_MTIME_TOLERANCE_MS`]。**大小仍然必须精确相等**：
+/// 大小是强约束，放宽它会让"同尺寸的另一版模型"混进来；
+/// 而 mtime 只在"大小已相同"之后用于进一步区分，稍有偏差不影响判断。
+pub fn pick_relink_candidate<'a>(
+    candidates: impl IntoIterator<Item = &'a ThumbnailMeta>,
+    current: SourceIdentity,
+) -> Option<&'a ThumbnailMeta> {
+    let mut found: Option<&ThumbnailMeta> = None;
+    for meta in candidates {
+        if meta.schema_version != SCHEMA_VERSION || meta.image_px == 0 {
+            continue;
+        }
+        // 大小必须精确相同
+        if meta.source_size_bytes != current.size_bytes {
+            continue;
+        }
+        // 修改时间允许容差内的偏差（跨文件系统复制会损失精度，真机实测有 1ms 差）
+        if meta.source_modified_ms.abs_diff(current.modified_ms) > RELINK_MTIME_TOLERANCE_MS {
+            continue;
+        }
+        // 已经有一个不同的候选了 → 说明不唯一，直接放弃
+        if let Some(previous) = found {
+            if previous.source_path != meta.source_path {
+                return None;
+            }
+            // 同一路径的重复记录（理论上不该出现）继续，不算冲突
+            continue;
+        }
+        found = Some(meta);
+    }
+    found
 }
 
 /// 校验一份元数据本身是否自洽（用于读取侧，不依赖源文件是否存在）
@@ -261,5 +341,108 @@ mod tests {
         assert_eq!(SCHEMA_VERSION, 1);
         assert_eq!(CACHE_DIR_NAME, "thumbs");
         assert_eq!(SUPPORTED_EXTENSIONS.len(), 7);
+    }
+
+    /// 回配：唯一匹配时应当选中它（用户移动/重命名文件后的救命通道）
+    #[test]
+    fn 回配_唯一匹配时选中旧记录() {
+        let old = meta_of(r"D:\old\plane.glb", 37643204, 1_791_334_178_816);
+        let other = meta_of(r"D:\old\other.glb", 12345, 1_700_000_000_000);
+        let candidates = vec![old.clone(), other];
+
+        // 当前文件（新路径）与原记录同大小同修改时间
+        let current = SourceIdentity {
+            size_bytes: 37643204,
+            modified_ms: 1_791_334_178_816,
+        };
+        let picked = pick_relink_candidate(candidates.iter(), current).unwrap();
+        assert_eq!(picked.source_path, r"D:\old\plane.glb");
+    }
+
+    /// 回配：两条记录都匹配时**必须放弃**（宁可没图，也不显示错误的图）
+    #[test]
+    fn 回配_多条匹配时放弃() {
+        // 典型的"同一个文件复制成两份"：大小与修改时间完全相同
+        let a = meta_of(r"D:\a\plane.glb", 37643204, 1_791_334_178_816);
+        let b = meta_of(r"D:\b\plane-copy.glb", 37643204, 1_791_334_178_816);
+        let candidates = vec![a, b];
+
+        let current = SourceIdentity {
+            size_bytes: 37643204,
+            modified_ms: 1_791_334_178_816,
+        };
+        assert_eq!(pick_relink_candidate(candidates.iter(), current), None);
+    }
+
+    /// 回配：修改时间相差超过容差则不匹配（避免"同尺寸的另一版模型"串图）
+    #[test]
+    fn 回配_修改时间差异超出容差则不匹配() {
+        let old = meta_of(r"D:\old\plane.glb", 37643204, 1_791_334_178_816);
+        let candidates = vec![old];
+
+        // 超出容差（容差是 2 秒，这里差 5 秒）
+        let current = SourceIdentity {
+            size_bytes: 37643204,
+            modified_ms: 1_791_334_178_816 + 5_000,
+        };
+        assert!(pick_relink_candidate(candidates.iter(), current).is_none());
+    }
+
+    /// 回配：修改时间在容差内视为同一文件（跨文件系统复制会损失精度）
+    ///
+    /// 真机案例：复制到另一目录后 mtime 差了 1 毫秒，精确相等会误判成"不同文件"。
+    #[test]
+    fn 回配_修改时间在容差内视为同一文件() {
+        let old = meta_of(r"D:\old\plane.glb", 37643204, 1_791_334_178_816);
+        let candidates = vec![old.clone()];
+
+        for delta in [1u64, 100, RELINK_MTIME_TOLERANCE_MS] {
+            let current = SourceIdentity {
+                size_bytes: 37643204,
+                modified_ms: old.source_modified_ms + delta,
+            };
+            assert!(
+                pick_relink_candidate(candidates.iter(), current).is_some(),
+                "差 {delta}ms 在容差内，应视为同一文件"
+            );
+        }
+    }
+
+    /// 回配：大小不同时，即使时间完全一样也不匹配（大小是强约束）
+    #[test]
+    fn 回配_大小不同则绝不匹配() {
+        let old = meta_of(r"D:\old\plane.glb", 37643204, 1_791_334_178_816);
+        let candidates = vec![old];
+
+        let current = SourceIdentity {
+            size_bytes: 37643205, // 只差 1 字节
+            modified_ms: 1_791_334_178_816,
+        };
+        assert!(pick_relink_candidate(candidates.iter(), current).is_none());
+    }
+
+    /// 回配：什么都没有时返回 None（不是 panic）
+    #[test]
+    fn 回配_空目录返回空() {
+        let empty: Vec<ThumbnailMeta> = vec![];
+        let current = SourceIdentity {
+            size_bytes: 1,
+            modified_ms: 2,
+        };
+        assert!(pick_relink_candidate(empty.iter(), current).is_none());
+    }
+
+    /// 回配：schema 版本不符的记录不参与（旧版本字段含义可能已变）
+    #[test]
+    fn 回配_忽略过期_schema() {
+        let mut stale = meta_of(r"D:\old\plane.glb", 37643204, 1_791_334_178_816);
+        stale.schema_version = SCHEMA_VERSION + 1;
+        let candidates = vec![stale];
+
+        let current = SourceIdentity {
+            size_bytes: 37643204,
+            modified_ms: 1_791_334_178_816,
+        };
+        assert!(pick_relink_candidate(candidates.iter(), current).is_none());
     }
 }
