@@ -34,7 +34,8 @@ const GROUP_IDS = new Set(CHANGELOG_GROUPS.map((group) => group.id))
  */
 export const CHANGELOG = [
   {
-    unreleased: true,
+    version: '1.3.0',
+    date: '2026-12-24',
     highlight: '骨架显示改为八面体骨骼，并修复连接问题',
     groups: {
       changed: [
