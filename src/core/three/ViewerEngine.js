@@ -7,7 +7,6 @@
  */
 
 import {
-  Box3,
   DirectionalLight,
   EquirectangularReflectionMapping,
   HemisphereLight,
@@ -17,6 +16,7 @@ import {
 } from 'three'
 
 import { resolveExportRatio } from '../screenshot.js'
+import { BoneOverlay, analyzeModel, measureModelBox } from './boneGizmos.js'
 import { BoundingBoxOverlay } from './boundingBox.js'
 import { AnimationController, MAX_FRAME_DELTA } from './animation.js'
 import {
@@ -107,6 +107,14 @@ export class ViewerEngine {
     this.hierarchy = { nodes: [], nodeById: new Map(), count: 0, truncated: false }
     /** 边界框标注（M2） */
     this.bbox = null
+    /**
+     * 骨架显示（纯骨骼模型的关键补丁）：
+     * 只含骨骼的文件既没有任何几何体、`Box3.setFromObject` 也是空盒，
+     * 不额外画点东西出来，视口就是一片空白。
+     */
+    this.bones = null
+    /** 当前模型的骨骼分析结果（boneCount / boneOnly / empty），供提示与 UI 使用 */
+    this.modelBones = { boneCount: 0, hasBones: false, hasGeometry: false, boneOnly: false, empty: false }
     /** 动画控制器（M4）：只有带动画的模型才创建 */
     this.animation = null
     /** 上一帧时间戳（用于把帧间隔喂给动画，并夹取上限防空闲唤醒后跳帧） */
@@ -152,6 +160,8 @@ export class ViewerEngine {
       alignToGround: options.alignToGround ?? true,
       // M2：边界框标注与单位
       showBoundingBox: options.showBoundingBox ?? false,
+      // 骨架显示：默认关，但纯骨骼模型会在 setModel 里自动打开（否则画面一片空白）
+      showBones: options.showBones ?? false,
       // 光源可视化（默认关：它是调光时的辅助，不该默认出现在查看器里）
       showLightGizmos: options.showLightGizmos ?? false,
       // 阴影（只作用于主光）。默认开：模型贴地却没有影子会显得"飘"
@@ -195,6 +205,10 @@ export class ViewerEngine {
 
     // M2：边界框与尺寸标注（CSS2D 标签复用引擎里的 CSS2D 渲染层）
     this.bbox = new BoundingBoxOverlay(this.scene)
+
+    // 骨架显示：把骨骼画成线段 + 关节标记（初始可见性跟着显示设置走）
+    this.bones = new BoneOverlay(this.scene)
+    this.bones.setVisible(this.display.showBones)
 
     // 光源可视化：把三盏灯的位置/朝向/颜色画出来（初始可见性跟着显示设置走）
     this.lightGizmos = new LightGizmos(this.scene)
@@ -433,7 +447,15 @@ export class ViewerEngine {
     const state = this.animation.update(this.animation.playing ? delta : 0)
 
     // 骨骼动画会改变模型形状 → 阴影必须跟着更新（只有播放期间有这份开销）
-    if (this.animation.playing) this.markShadowDirty()
+    if (this.animation.playing) {
+      this.markShadowDirty()
+      /*
+       * 骨架顶点是按世界坐标写死的，动画推进后必须跟着重算 ——
+       * 否则骨架停在绑定姿势，与动起来的模型完全对不上。
+       * 只在播放期间重算：暂停时骨骼不会变，没必要逐帧写缓冲。
+       */
+      this.bones?.update()
+    }
 
     const now = performance.now()
     const discreteChanged =
@@ -842,6 +864,10 @@ export class ViewerEngine {
     if (this.display.showLightGizmos !== previous.showLightGizmos) {
       this.lightGizmos.setVisible(this.display.showLightGizmos)
     }
+    // 骨架显示开关：打开时立刻重算一次顶点（模型可能刚播完动画，位置已变）
+    if (this.display.showBones !== previous.showBones) {
+      this.bones?.setVisible(this.display.showBones)
+    }
 
     this.postFx.setEnabled(this.display.postFxEnabled)
     this.postFx.setToneMapping(this.display.toneMapping)
@@ -1022,6 +1048,8 @@ export class ViewerEngine {
 
     let disposal = null
     if (this.currentRoot) {
+      // 骨架叠加层持有旧模型的引用，必须在释放前摘掉（否则会去读已销毁对象的矩阵）
+      this.bones?.detach()
       this.scene.remove(this.currentRoot)
       disposal = disposeObject3D(this.currentRoot)
       this.lastDisposal = disposal
@@ -1043,13 +1071,31 @@ export class ViewerEngine {
 
     if (this.currentRoot) {
       this.scene.add(this.currentRoot)
+      /*
+       * 先分析「有没有几何体、有多少骨骼」：它决定后面三件事
+       * ① 要不要自动打开骨架显示 ② 包围盒怎么量 ③ 是否给出"空白画面"的提示。
+       * 纯骨骼模型在这里把 showBones 打开 —— 用户不需要知道有这么个开关才能看到东西。
+       */
+      this.modelBones = analyzeModel(this.currentRoot)
+      if (this.modelBones.boneOnly && !this.display.showBones) {
+        this.display.showBones = true
+        this.bones?.setVisible(true)
+      }
+      this.bones?.attach(this.currentRoot)
       // 轴向修正必须在"量包围盒"之前：否则尺寸、贴地与相机适配会全部跟着错
       // （3MF 规范是 Z-up；其它格式按 auto 保持原样）。
       // 用 ModelOrientation 记住模型自带的原始姿态：之后用户在显示面板切换轴向时从原始值重算，不累积旋转。
       this.formatId = formatId
       this.orientation = new ModelOrientation(this.currentRoot)
       this.orientation.apply({ upAxis: this.display.upAxis, formatId })
-      this.placement = new ModelPlacement(this.currentRoot)
+      /*
+       * 纯骨骼模型没有几何体：默认的 `Box3.setFromObject` 会得到空盒，
+       * 于是居中/贴地/相机适配全部静默失效。改用按骨骼坐标测量的口径。
+       * （注意必须在 orientation.apply 之后构造：它记录的是"摆正后"的原始值）
+       */
+      this.placement = this.modelBones.boneOnly
+        ? new ModelPlacement(this.currentRoot, { measure: measureModelBox })
+        : new ModelPlacement(this.currentRoot)
       /*
        * 模型自己必须投影与接收阴影：three 里每个 Mesh 的 castShadow 默认是 false，
        * 只配光源是不会有影子的（详见 enableModelShadows 的说明）。
@@ -1082,7 +1128,9 @@ export class ViewerEngine {
         this.placement.apply({
           center: this.display.centerModel,
           ground: this.display.alignToGround,
-        }) ?? new Box3().setFromObject(this.currentRoot)
+        }) ?? measureModelBox(this.currentRoot)
+      // 摆放会平移整个模型根：骨架顶点必须在测量之后立刻重算一次
+      this.bones?.update()
       this.stage.fitToBox(this.lastBox)
       this.refreshBoundsOverlay()
       // 阴影相机与"世界尺度相关"的通道（AO 半径、景深对焦）都要跟着模型尺寸走
@@ -1091,6 +1139,14 @@ export class ViewerEngine {
       this.markShadowDirty()
       if (fit) fitResult = this.fitToObject(this.currentRoot, { presetId, box: this.lastBox })
     } else {
+      this.bones?.detach()
+      this.modelBones = {
+        boneCount: 0,
+        hasBones: false,
+        hasGeometry: false,
+        boneOnly: false,
+        empty: false,
+      }
       this.lastBox = null
       this.lastSphere = null
       this.lastFocusDistance = null
@@ -1106,7 +1162,12 @@ export class ViewerEngine {
     }
 
     this.noteActivity()
-    return { disposal, fit: fitResult, shadeWarnings }
+    return {
+      disposal,
+      fit: fitResult,
+      shadeWarnings,
+      bones: { ...this.modelBones, shown: Boolean(this.display.showBones) },
+    }
   }
 
   clearModel() {
@@ -1126,7 +1187,8 @@ export class ViewerEngine {
   ) {
     if (!object) return null
 
-    const targetBox = box ?? new Box3().setFromObject(object)
+    // 没有几何体时退化到骨骼包围盒：否则纯骨骼模型的"适配视角"完全没有依据
+    const targetBox = box ?? measureModelBox(object)
     if (targetBox.isEmpty()) return null
 
     const sphere = targetBox.getBoundingSphere(new Sphere())
@@ -1191,6 +1253,8 @@ export class ViewerEngine {
     this.lightingRig.fitShadowCamera(box)
     this.syncSceneScale(box)
     this.markShadowDirty()
+    // 摆放会整体平移模型根，骨骼的世界坐标随之改变，骨架必须重算顶点
+    this.bones?.update()
     this.fitToObject(this.currentRoot, { presetId: this.lastPresetId, box })
     return box
   }
@@ -1208,6 +1272,8 @@ export class ViewerEngine {
     if (changed) {
       // 有节点被隐藏或显示，阴影内容随之变化
       this.markShadowDirty()
+      // 骨骼被隐藏/显示时骨架也要跟着变（BoneOverlay 只画可见骨骼）
+      this.bones?.update()
       this.noteActivity()
     }
     return changed
@@ -1230,6 +1296,19 @@ export class ViewerEngine {
       nodes: this.hierarchy.nodes,
       count: this.hierarchy.count,
       truncated: this.hierarchy.truncated,
+    }
+  }
+
+  /**
+   * 骨架信息：骨骼总数、是否"只有骨骼没有网格"、是否正在显示。
+   * 面板据此解释"为什么画面里是骨架而不是模型"，并提供开关。
+   */
+  getBoneInfo() {
+    return {
+      ...this.modelBones,
+      visible: Boolean(this.bones?.visible),
+      // 真正画出来的线段数/关节数：0 说明开关开着但没有可画的东西（例如全被隐藏）
+      drawn: { ...(this.bones?.drawn ?? { segments: 0, joints: 0 }) },
     }
   }
 
@@ -1292,7 +1371,8 @@ export class ViewerEngine {
   focusNode(nodeId) {
     const node = this.hierarchy.nodeById.get(nodeId)
     if (!node) return null
-    const box = new Box3().setFromObject(node)
+    // 骨骼/组节点没有几何体：用骨骼包围盒兜底，否则"聚焦"对骨架节点毫无反应
+    const box = measureModelBox(node)
     if (box.isEmpty()) return null
     return this.fitToObject(node, { box, presetId: this.lastPresetId, animate: true })
   }
@@ -1424,6 +1504,7 @@ export class ViewerEngine {
     this.postFx.dispose()
     this.stage.dispose()
     this.bbox?.dispose()
+    this.bones?.dispose()
     this.lightGizmos?.dispose()
     this.animation?.dispose()
     this.lightingRig?.dispose()

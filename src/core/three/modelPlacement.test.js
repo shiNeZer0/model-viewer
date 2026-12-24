@@ -139,4 +139,34 @@ describe('ModelPlacement', () => {
     expect(placement.apply()).toBe(null)
     expect(() => new ModelPlacement(null)).toThrow()
   })
+
+  it('可注入 measure：纯骨骼模型靠它拿到尺寸（默认口径会得到空盒）', () => {
+    // 没有任何几何体的模型：默认 setFromObject 是空盒，摆放直接失效
+    const root = new Group()
+    root.updateWorldMatrix(true, true)
+    expect(new ModelPlacement(root).apply()).toBe(null)
+
+    /*
+     * 注入一个"按虚拟尺寸测量"的口径：等价于引擎对纯骨骼模型传入的 measureModelBox。
+     * 注意它必须**跟随对象当前位置**（真实的骨骼包围盒就是这样随模型根平移的），
+     * 否则摆放会反复算到同一个位置、无法收敛。
+     */
+    const measure = (object) =>
+      new Box3(new Vector3(4, 0, -1), new Vector3(6, 2, 1)).translate(object.position)
+    const placement = new ModelPlacement(root, { measure })
+    const box = placement.apply({ center: true, ground: true })
+    const center = box.getCenter(new Vector3())
+    expect(center.x).toBeCloseTo(0, 6)
+    expect(center.z).toBeCloseTo(0, 6)
+    expect(box.min.y).toBeCloseTo(0, 6)
+  })
+
+  it('不传 measure 时行为与原来完全一致（默认仍是 setFromObject）', () => {
+    const root = buildOffsetModel()
+    root.updateWorldMatrix(true, true)
+    const withDefault = new ModelPlacement(root).apply({ center: true, ground: true })
+    const withBox3 = new Box3().setFromObject(root)
+    expect(withDefault.min.toArray()).toEqual(withBox3.min.toArray())
+    expect(withDefault.max.toArray()).toEqual(withBox3.max.toArray())
+  })
 })

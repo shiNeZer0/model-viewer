@@ -40,6 +40,7 @@ const SETTING_KEYS = {
   centerModel: 'display.centerModel',
   alignToGround: 'display.alignToGround',
   showBoundingBox: 'display.showBoundingBox',
+  showBones: 'display.showBones',
   showLightGizmos: 'display.showLightGizmos',
   sourceUnit: 'display.sourceUnit',
   displayUnit: 'display.displayUnit',
@@ -75,6 +76,11 @@ export const useDisplayStore = defineStore('display', () => {
   const upAxis = ref(DEFAULT_UP_AXIS)
   /** M2：边界框与尺寸标注 */
   const showBoundingBox = ref(false)
+  /**
+   * 骨架显示：把骨骼画成线段 + 关节标记。
+   * 默认关，但**纯骨骼模型会在加载时由引擎自动打开**（那种模型没有网格，不画骨架就是空白）。
+   */
+  const showBones = ref(false)
   /** 光源可视化：在视口里画出三盏灯的位置/朝向/颜色（默认关，属调试辅助） */
   const showLightGizmos = ref(false)
   /** 模型原始数值的单位（raw = 不换算） */
@@ -108,6 +114,7 @@ export const useDisplayStore = defineStore('display', () => {
     alignToGround: alignToGround.value,
     upAxis: upAxis.value,
     showBoundingBox: showBoundingBox.value,
+    showBones: showBones.value,
     showLightGizmos: showLightGizmos.value,
     sourceUnit: sourceUnit.value,
     displayUnit: displayUnit.value,
@@ -168,6 +175,9 @@ export const useDisplayStore = defineStore('display', () => {
       }
       if (typeof saved[SETTING_KEYS.showBoundingBox] === 'boolean') {
         showBoundingBox.value = saved[SETTING_KEYS.showBoundingBox]
+      }
+      if (typeof saved[SETTING_KEYS.showBones] === 'boolean') {
+        showBones.value = saved[SETTING_KEYS.showBones]
       }
       if (typeof saved[SETTING_KEYS.showLightGizmos] === 'boolean') {
         showLightGizmos.value = saved[SETTING_KEYS.showLightGizmos]
@@ -259,6 +269,9 @@ export const useDisplayStore = defineStore('display', () => {
       case 'showBoundingBox':
         showBoundingBox.value = Boolean(value)
         break
+      case 'showBones':
+        showBones.value = Boolean(value)
+        break
       case 'showLightGizmos':
         showLightGizmos.value = Boolean(value)
         break
@@ -309,6 +322,7 @@ export const useDisplayStore = defineStore('display', () => {
     alignToGround.value = true
     upAxis.value = DEFAULT_UP_AXIS
     showBoundingBox.value = false
+    showBones.value = false
     showLightGizmos.value = false
     sourceUnit.value = DEFAULT_SOURCE_UNIT
     displayUnit.value = DEFAULT_DISPLAY_UNIT
@@ -333,6 +347,7 @@ export const useDisplayStore = defineStore('display', () => {
     alignToGround,
     upAxis,
     showBoundingBox,
+    showBones,
     showLightGizmos,
     sourceUnit,
     displayUnit,

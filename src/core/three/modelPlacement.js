@@ -10,6 +10,11 @@
 
 import { Box3, Vector3 } from 'three'
 
+/** 默认测量口径：按几何体量世界包围盒（与历史行为完全一致） */
+function defaultMeasure(object) {
+  return new Box3().setFromObject(object)
+}
+
 /**
  * 计算把包围盒摆正所需的世界空间平移量（纯函数）。
  * @param {Box3} box 当前世界包围盒
@@ -39,10 +44,15 @@ export function computePlacementOffset(box, { center = true, ground = true } = {
 export class ModelPlacement {
   /**
    * @param {object} object 已加入场景根的对象（其父节点变换必须是单位变换）
+   * @param {{measure?: (object: object) => Box3}} [options]
+   *        measure 用来替换「怎么量尺寸」。默认仍是 `Box3.setFromObject`；
+   *        纯骨骼模型没有任何几何体、`setFromObject` 会得到空盒，
+   *        引擎因此传入按骨骼坐标测量的实现（见 boneGizmos.js 的 measureModelBox）。
    */
-  constructor(object) {
+  constructor(object, { measure } = {}) {
     if (!object) throw new Error('ModelPlacement 需要一个对象')
     this.object = object
+    this.measure = typeof measure === 'function' ? measure : defaultMeasure
     /** 原始局部位置：关闭归一化时用它完整还原 */
     this.originalPosition = object.position.clone()
   }
@@ -61,7 +71,7 @@ export class ModelPlacement {
     this.object.position.copy(this.originalPosition)
     this.object.updateWorldMatrix(true, true)
 
-    const rawBox = new Box3().setFromObject(this.object)
+    const rawBox = this.measure(this.object)
     if (rawBox.isEmpty()) return null
 
     // 2) 一次性平移到位（父节点是单位变换，世界空间偏移可直接加到局部位置上）
@@ -69,13 +79,13 @@ export class ModelPlacement {
     this.object.position.add(offset)
     this.object.updateWorldMatrix(true, true)
 
-    return new Box3().setFromObject(this.object)
+    return this.measure(this.object)
   }
 
   /** 恢复原始变换（保留原始坐标，供需要查看真实数值的场景） */
   restore() {
     this.object.position.copy(this.originalPosition)
     this.object.updateWorldMatrix(true, true)
-    return new Box3().setFromObject(this.object)
+    return this.measure(this.object)
   }
 }

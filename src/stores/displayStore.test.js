@@ -202,4 +202,23 @@ describe('displayStore 快照', () => {
     display.resetToDefaults()
     expect(display.toEngineSettings.upAxis).toBe('auto')
   })
+
+  it('骨架显示：默认关闭、开关进入引擎快照、键已登记', async () => {
+    const display = useDisplayStore()
+    expect(display.toEngineSettings.showBones).toBe(false)
+    expect(display.SETTING_KEYS.showBones).toBe('display.showBones')
+
+    const seen = []
+    const snapshot = computed(() => display.toEngineSettings)
+    watch(snapshot, (value) => seen.push(value.showBones))
+
+    // 模板里 $event 可能是字符串，统一收敛成 boolean
+    await display.update('showBones', 'yes', { persist: false })
+    await nextTick()
+    expect(display.toEngineSettings.showBones).toBe(true)
+    expect(seen).toEqual([true])
+
+    display.resetToDefaults()
+    expect(display.toEngineSettings.showBones).toBe(false)
+  })
 })
