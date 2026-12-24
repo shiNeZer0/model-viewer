@@ -1692,6 +1692,113 @@ ViewerEngine 接线：setModel 开头先 detach（防读已销毁对象矩阵）
 界面：模型信息页加「骨骼数」与「骨架显示」开关；加载时给出可操作提示；hierarchy 把 isBone 放在 Object3D 判定之前，且骨骼永不被 skipEmpty 剪掉（否则纯骨骼模型层级树是一片空）。
 
 验证：boneGizmos.test.js 25 项 + modelPlacement/hierarchy/stats/displayStore 新增用例；pnpm test 646/646（54 文件）；build:web 通过；Node 端到端实测旧路径 apply()=null、新路径居中贴地+相机距离 20.0+画 3 段线 4 关节+幂等不漂移。
+- [2026-12-24 11:32] [工作记录] 骨架显示已提交推送（a3d7a6e，4 个提交） — 骨架显示整轮工作已提交并推送，区间 `8e71e30..a3d7a6e`，按职责拆 4 个提交：
+
+| 提交 | 内容 |
+|---|---|
+| `a3a17c6` feat(viewer) | boneGizmos.js（含 26 项测试）、ViewerEngine 接线、ModelPlacement 可选 measure、displayStore.showBones |
+| `a1fc87c` feat(ui) | 层级树/统计识别骨骼、信息页「骨骼数」与「骨架显示」开关、加载提示与 persist:false 状态回写 |
+| `3df4505` docs | 设计文档 §53、README 能力说明与已知限制 |
+| `a3d7a6e` chore(memory) | PROJECT_MEMORY.md（按惯例单独提交） |
+
+提交后在已提交状态上重跑 `pnpm test` 647/647（54 文件）通过。本地 HEAD 与 origin/main 均为 a3d7a6e，已核对一致。
+
+工作区刻意保留的两项（与既有记忆"用户选择保留"一致，本轮未触碰、未提交）：`M src-tauri/src/open_request.rs`（百分号解码）、`?? src-tauri/tauri.linux.conf.json`（deb/appimage + mimeType 关联）。二者对 Windows 完全惰性，且从未经 Linux 实机验证。
+
+用户已目视确认骨架显示观感可接受，本轮无需再调视觉参数。已知边界：WebGL 线宽固定 1px，若将来要更粗的连线需改用细长面片实现（属于独立改动，尚未做）。
+- [2026-12-24 11:33] [工作记录] 核实：项目无更新日志，且骨架功能未升版本号 — 用户问"软件有没有更新日志"，核实结论：**没有**，且无自动更新通道。
+
+已核实的事实（2026-12-24，HEAD=a3d7a6e）：
+- 全仓库无 CHANGELOG/CHANGES/HISTORY/NEWS 等文件；应用内 Settings.vue「关于」卡片只有 应用版本 / 运行环境 / 技术栈 / 本次已实现 / 已完成，**没有更新日志入口**。
+- git tag 数量为 **0**，无法按版本追溯发布点。
+- 版本号 1.1.0，三处同步：package.json、src-tauri/tauri.conf.json、src-tauri/Cargo.toml。
+- 版本变更说明分散在两处而非单一时间线：README「## 版本（v1.1.0）」一段按版本手工叙述；更细的设计取舍按编号章节追加到 docs/设计文档.md（骨架显示为 §53）。两者都不是按时间排列的变更日志。
+
+发现的未完成项（事实，非猜测）：骨架显示（a3a17c6 起）是**新增功能**，但版本号仍是 1.1.0 未升。按项目既有惯例（README §版本 明确"属于新增功能，因此按语义化版本升 minor 位"1.0.0→1.1.0），本应升到 1.2.0。当前处于"功能已推送、版本号未跟上"状态。
+
+已向用户提出三个可选方案，**均未被用户选择，尚未执行任何一项**：
+1. 只加仓库内 CHANGELOG.md（Keep a Changelog 格式，补 1.0.0/1.1.0/未发布），改动最小但应用内看不到；
+2. 应用内「关于」加"更新日志"折叠面板（内置结构化版本数据，离线可见）+ 补 CHANGELOG.md；
+3. 先只把版本号升到 1.2.0（三处同步 + README 版本段）。
+
+约束：升级方式为手动覆盖安装，无代码签名（Windows 首次运行提示"未知发布者"属预期）。
+- [2026-12-24 11:40] [工作记录] 更新日志已交付：应用内面板 + CHANGELOG.md，版本升到 1.2.0（f86d7b2） — 用户选择方案 2 并已完成，推送到 `a3d7a6e..f86d7b2`（HEAD = f86d7b2，本地与 origin/main 已核对一致）。两项提交：
+
+| 提交 | 内容 |
+|---|---|
+| `a68e3aa` feat(about) | `CHANGELOG.md`、`src/constants/changelog.js`、`ChangelogPanel.vue`、`changelog.test.js`、Settings.vue 接线 |
+| `f86d7b2` chore(release) | 版本号 1.1.0 → **1.2.0**（四处同步）、README 版本段补 1.2.0 摘要 |
+
+**最终结构（已验证）**
+- 仓库 `CHANGELOG.md`：Keep a Changelog 格式，含 1.0.0 / 1.1.0 / 1.2.0。
+- 应用内数据源 `src/constants/changelog.js`：静态常量，离线可用，不在运行时解析 Markdown；导出 `CHANGELOG` / `CHANGELOG_GROUPS`（新增·改进·修复）/ `LATEST_CHANGELOG_VERSION` / `describeChangelogGroups` / `isNewerVersion`。
+- `ChangelogPanel.vue`：关于页折叠面板，按分类分组，折叠标题提示「有 N 个更新版本」或「已是最新」，每版标「当前版本」/「未使用」。刻意单独成组件，避免 Settings.vue 继续膨胀。
+- 版本号四处同步并**手动改了 `Cargo.lock`**（不依赖首次 cargo 构建推导），`cargo metadata --no-deps` 已确认读到 1.2.0、退出码 0。
+
+**验证**：`pnpm test` 658/658（55 文件，新增 11 项 changelog 测试）；`pnpm run build:web` 通过；用 node 直接跑数据层模拟渲染，分组/标签/折叠提示均符合预期。
+
+**未验证**：面板样式**未在真实窗口目视确认**——本机 dev server 端口探测异常（node 进程起来但 5173 拒绝连接），未能截图。构建通过只证明 SFC 编译无误，不证明观感。新安装包也**尚未打包**（1.2.0 的 exe 未产出）。
+- [2026-12-24 11:42] [工作记录] 核实发布现状：0 个 Release、无 gh CLI、1.2.0 未打包 — 用户问"如何把打包的安装包放到 GitHub"。回答给出方案（未执行任何上传，用户尚未确认要不要我代做前置步骤）。
+
+已核实的环境事实（2026-12-24，HEAD=f86d7b2）：
+- 远端 `git@github.com:shiNeZer0/model-viewer.git`；**Release 数为 0**（`https://github.com/shiNeZer0/model-viewer/releases.atom` 返回空 feed，证明仓库公开可匿名读、但从未发过 Release）。
+- **`gh` CLI 未安装**（`gh: not recognized`），agent 无法代做上传/登录，这一步必须用户自己完成。
+- 无 `.github/` 目录，无任何 CI / release 工作流。
+- `git tag -l` 为 **0 个**。
+- 现有安装包只有 `src-tauri/target/release/bundle/nsis/ModelViewer_1.1.0_x64-setup.exe`（14.87 MB，FileVersion/ProductVersion 均为 1.1.0）；**1.2.0 未打包**。
+- `.gitignore:19` 已忽略 `target`，故 exe 不会被误提交（`git check-ignore` 已确认命中）。
+- 打包前置就绪：`src-tauri/resources/model_thumb_shell.dll` 存在（275 KB，2026-12-22），tauri.conf 的 bundle.targets 为 `["nsis"]`、fileAssociations 覆盖 7 种扩展名。
+
+给出的两份做法（A 网页手动 / B 装 gh 后用 `gh release create` 上传 exe 附件），均属建议，**尚未执行**。
+- [2026-12-24 11:46] [工作记录] v1.2.0 发布说明与 README 下载入口已交付推送（89f8035） — 用户说"安装包已经打包了，做另外两项，做完后提交并推送，我网页操作上传"。两项已完成并推送：`f86d7b2..89f8035`（HEAD = 89f8035，本地与 origin/main 已核对一致），提交 `89f8035` docs。
+
+**交付物**
+1. `release-notes-v1.2.0.md`（仓库根，新增）：从 CHANGELOG 抽 1.2.0 段 + 下载表 + SHA-256 + 安装说明（含未签名 SmartScreen 属预期）+ 已知限制，供网页发版直接粘贴。
+2. `README.md` 顶部新增「下载」小节：指向 Releases、说明 Shell 扩展自动注册、显式交代「未知发布者」属预期并附校验方法、说明无自动更新通道。同时把版本段安装包清单补上 1.2.0 条目（原先只写到 1.1.0，会自相矛盾）。
+
+**已核对的事实**
+- 产物 `src-tauri/target/release/bundle/nsis/ModelViewer_1.2.0_x64-setup.exe`：15,596,092 字节，FileVersion 与 ProductVersion 均为 1.2.0，LegalCopyright 已填。
+- SHA-256 = `2659175C082BA43AC0D6450ED26C72428499B08A2CB897FCB0F77311C9648000`，脚本实算与写进 release notes 的**逐字节一致**（已用 `Get-FileHash` 交叉核对）。
+- 确认打包用的 `dist` 含本轮新代码：`Viewer-*.js` 有 `mv-skeleton`、`Settings-*.js` 有更新日志文案，故该包非旧产物。
+- `pnpm test` 658/658（55 文件）通过；release notes 可从 raw.githubusercontent.com 正常读取（HTTP 200）。
+
+**遗留**：工作区仍保留 Linux 两项（`open_request.rs`、`tauri.linux.conf.json`），照旧未提交。上传安装包需用户网页操作（本机无 gh CLI）。
+- [2026-12-24 15:31] [工作记录] 缩略图改为按文件身份回配：移动/重命名模型后自动跟随（commit 36cef80） — 用户反馈"移动模型文件后缩略图就没了"。查明绑定机制并实现自动跟随，已真机验证。
+
+## 绑定机制（回答用户提问）
+
+缩略图与文件按**绝对路径的哈希**绑定，**完全不看文件内容**：
+1. 路径 → 归一化（去 `\\?\`、`\`→`/`、全小写）→ FNV-1a 64 → 16 位十六进制
+2. 该键即缓存文件名：`<home>/.model-viewer/app/thumbs/<键>.png` + `.json`
+3. 元数据存着 `sourcePath`，但**读取时不参与定位**（只用于排障）
+
+所以移动/重命名 → 路径变 → 键变 → 直接查找必然落空。
+
+## 修复：回配（relink）
+
+`model-thumb-core::pick_relink_candidate`（纯函数 + 单测）：直接键未命中时，按「大小精确相等 + 修改时间差 ≤ 2 秒」扫缓存目录的元数据，找回同一文件在旧路径下的记录并复用其图片。
+
+三条判定约束：
+- **大小必须精确相等**：强约束，放宽会串到"同尺寸的另一版模型"
+- **修改时间留 2 秒容差**（`RELINK_MTIME_TOLERANCE_MS`）：不同文件系统时间戳精度不同（FAT 2 秒、NTFS 100 纳秒、SMB 另有舍入）。真机实测复制后差 **1 毫秒**，精确相等会误判成不同文件
+- **多条匹配直接放弃**（典型是同一文件被复制两份）：宁可没图，也不显示可能属于别人的图 —— 与既有"从严判定"立场一致
+
+`cache.rs` 新增 `Lookup::Relinked` 变体，未命中时触发扫描；`resolve_thumbnail` 把 Relinked 与 Hit 等价视为可用。只在未命中时扫目录，条目数等于"生成过缩略图的模型数"（现网 21 条），每轮只读 JSON，开销可忽略。
+
+## 走了弯路的真正缺口
+
+第一版只改了 `cache.rs` 与 `resolve_thumbnail`，结果"**库内 `resolve_thumbnail` 能解析出图片路径，但资源管理器仍无图**"。追查发现 `com.rs` 的 `ThumbnailProvider::resolve()` 自己写了一套查找逻辑，**只匹配 `Lookup::Hit`，把 `Relinked` 丢掉了**。Shell 走的正是这条路径（`preview.rs` 走 `resolve_thumbnail` 所以预览窗格没受影响）。
+
+## 验证
+
+- **真机**：真实 `导弹车.glb` 移到新目录后，256px 与 96px 两个档位都取到原缩略图
+- 对照实验（`relink_vs_negcache_probe.rs`）：阶段1 仅靠回配 → 库内能解析但 Shell 无图；阶段2 给新路径写直接缓存 → Shell 立刻给图。该实验一度让我误判为"Shell 缓存了路径级否定结果"，实际是 com.rs 丢弃 Relinked
+- core 19 例（新增 7）、shell 18 例（新增 3 集成）+ 3 个真机 e2e；`pnpm test` 658/658、主程序 79/79
+- 提交推送：`36cef80`（`89f8035..36cef80`）
+
+## 未解决
+
+同一文件**复制**成两份时不会回配（无法判断归属），两处需各自生成一次。这是刻意的取舍，不是缺陷。
 
 ## 经验教训 Lessons Learned
 
@@ -3466,6 +3573,73 @@ Explorer 的 ThumbCache 以「**源文件**路径 + 修改时间 + 大小」为�
 教训（可复用）：模块级复用临时向量（scratchVector）时，**绝不能把它作为长期引用跨赋值使用**——一次 setFrom 会覆盖上一次的值。要么立刻读成数字，要么为每个用途准备独立临时向量。
 
 为什么原测试没抓到：只断言 drawn.segments 数量与 drawRange.count，而 bug 产生的是"数量正确但长度为 0"的退化线段。已补回归测试：断言每条线段的两个端点坐标分别为父/子骨骼位置，并断言两端 Y 不相等（长度非零），同时断言关节点坐标。测试数 646→647。
+- [2026-12-24 11:34] [经验教训] 核实"有无更新日志"的四层检查法 — 用户问"有没有更新日志"时，不要只看应用内界面就下结论，按四层核实（本项目实测有效）：
+1. 仓库根与全树搜 CHANGELOG/CHANGES/HISTORY/NEWS/RELEASE（排除 node_modules、.pnpm-store、dist）；
+2. 应用内版本入口：grep __APP_VERSION__ 与「关于」「版本」，找 Settings.vue 之类页面看实际展示了什么；
+3. `git tag -l` 计数——tag 为 0 说明无法按版本追溯发布点，这本身就是"没有发布管理"的强信号；
+4. 版本号是否多处同步：package.json / tauri.conf.json / Cargo.toml 至少三处，只改一处会导致安装包与界面版本不一致。
+
+另一条可复用判断：**README 的「版本」段与设计文档的编号章节都不算更新日志**。前者是按版本手工叙述的摘要、会随时间被改写，后者按功能主题编号追加、不按时间排列。真正的更新日志需要单一时间线 + 面向用户的语气（每条说"你能感知到什么变化"，而不是内部实现细节）。
+
+同时注意"功能已推送但版本号未升"这类漂移：新增功能按项目既有 semver 惯例应升 minor，若 HEAD 上已合入新功能而版本号未动，主动向用户指出这个不一致。
+- [2026-12-24 11:40] [经验教训] 双份内容副本要写一致性守卫测试，且比对口径只比版本序列+条目数 — "同一份内容存在两份副本"（仓库 Markdown 面向 GitHub + 应用内结构化数据）时，**必须写一个比对两份的守卫测试**，否则失效方式是静默分叉而非报错。本项目实测该守卫第一次运行就抓出三处真实分叉（1.2.0 少 3 条、1.1.0 条目合并、1.0.0 条目合并）。
+
+**比对口径的正确设计**（踩过两次坑才定下来）：
+1. 只比**版本序列全等 + 每版本条目数量相等**，不比文案全等——允许两边措辞略有差异（Markdown 有加粗与列表符号、应用内是纯文本），仍能抓住"漏了一整条"这类真正的疏漏。
+2. 统计条目数时**必须排除「### 说明」段**（对应应用内 `notes`，是发版附带的使用提示而非变更条目）。第一版把整段所有 `- ` 都数进去，两边永远差几条，守卫失效。
+3. 按 `### 分类` 标题切换 counting 状态来统计，不要用一条正则匹配列表项。
+
+**取 Markdown 某个版本段落时，不要用惰性量词单正则**：`(?!^## \[)` 这类结束条件在"后面没有更多标题"时很容易写错，第一版因此拿到空段落、误报"缺少段落"。改为「先按行切分、找到标题行、取到下一个 `^## \[` 为止」，稳定且可读。
+
+另一条：`isNewerVersion` 必须按**数字**逐段比较而非字符串（字符串会把 1.10.0 判成小于 1.9.0），并补位到相同段数、非法输入按 0 处理。
+- [2026-12-24 11:42] [经验教训] 发布安装包用 Releases 附件而非 git；回答发布问题前先核实五项 — 分发桌面应用的安装包时，**绝不要 git add 二进制进仓库**——一旦进入 git 历史就永久留存，撤销需要重写历史+强推，对已公开仓库代价很大。正确位置是 **GitHub Releases 的附件（release assets）**，单文件上限 2 GiB。本项目 `.gitignore` 已忽略 `target`，等于本来就这么划界，别开口子。
+
+**答案要建立在核实过的状态上，而不是直接背步骤**。回答"怎么发布"前先查这五项，它们决定给出的方案是否可用：
+1. `git remote -v` —— 仓库地址与协议（SSH/HTTPS）；
+2. **Release 是否已存在**：公开仓库可用 `https://github.com/<owner>/<repo>/releases.atom` 匿名读取（HTTP 200 + 空 feed = 从未发版；这一招绕开了 api.github.com 的匿名限流 403，实测有效）；
+3. `gh --version` / `gh auth status` —— 没有 gh CLI 就**不能**承诺代为上传，必须让用户自己在网页操作或先装工具；
+4. `Get-ChildItem src-tauri/target/release/bundle -Recurse -Include *.exe,*.msi` —— 确认有没有现成产物、版本号是否与当前 HEAD 匹配（本项目实测发现"代码已升 1.2.0 但只有 1.1.0 的包"的漂移，必须先向用户指出）；
+5. `git check-ignore -v <exe路径>` —— 确认产物确实被忽略，避免用户误提交大文件。
+
+**附件的实操要点**：tag 名与版本号一致（`v1.2.0` ↔ `1.2.0`）；release 说明从 CHANGELOG 对应段落抽取而不是即兴重写；未签名的 Windows 安装包必须在下载页显式说明 SmartScreen「未知发布者」属预期，否则用户会以为文件被篡改——这是开源项目最常见的误解来源。
+- [2026-12-24 11:46] [经验教训] 发布前必须三重核对安装包；Release 描述不解析相对链接 — "安装包已打包"这类用户断言不能直接采信，发布前必须**三重核对产物真实性**（本项目实测有效，全部用 PowerShell 即可）：
+
+1. **元数据与文件名一致**：`(Get-Item $exe).VersionInfo | Select FileVersion,ProductVersion` —— 确认是本次版本号，而非上次构建残留。本项目 bundle 目录里同时存在 1.1.0 与 1.2.0 两个包，只看"目录里有 exe"会误用旧包。
+2. **构建内容确实含本轮改动**：扫 `dist` 产物判断，例如
+   `Get-ChildItem dist -Recurse -Include *.js | ForEach-Object { if ((Get-Content $_ -Raw) -match 'mv-skeleton') { $_.Name } }`
+   —— 能证明打进包里的前端代码是新的，这是"包存在 + 版本号对但内容是旧的"这类陷阱的唯一有效检查。
+3. **SHA-256 与实际字节一致**：`(Get-FileHash $exe -Algorithm SHA256).Hash` 与写进发布说明的值逐字符比对。写文档时先算再写，写完再回读核对一遍（本轮即是如此）。
+
+**Release notes 的写法**：从 CHANGELOG 对应段落抽取（用脚本按 `## [` 切分，不要手抄，手抄会与 CHANGELOG 分叉），再补四件 CHANGELOG 里没有但下载者需要的：文件大小/字节数、SHA-256 与校验命令、未签名导致 SmartScreen 警告属预期、无自动更新通道。
+
+**一个必须提醒用户的坑**：Release 描述里**不解析仓库相对路径**，`[CHANGELOG.md](../blob/main/CHANGELOG.md)` 在 Release 页面是坏链，必须换成 `https://github.com/<owner>/<repo>/blob/main/CHANGELOG.md` 完整地址。写 release notes 文件时若不打算被直接粘贴到 Release，相对链接无妨；但若给"供网页粘贴"用，就应直接写绝对地址或提醒用户替换。
+- [2026-12-24 15:31] [经验教训] 给 enum 加变体必须全局搜索所有 match 消费点：`_ => None` 会静默吞掉新变体 — **给 enum 加变体后，必须全局搜索所有 `match` 消费点** —— 否则新变体被静默丢弃，表现为"逻辑明明写对了、功能却不生效"。
+
+## 本轮实例（2026-12-24，model-viewer 缩略图回配）
+
+`cache::Lookup` 新增 `Relinked(PathBuf)` 变体（表示"按文件身份找回旧路径的图"）。`cache.rs` 与 `preview.rs` 都正确处理了，但 `com.rs::ThumbnailProvider::resolve()` 里是：
+
+```rust
+match lookup {
+    Lookup::Hit(path) => Some(path),
+    _ => None,          // ← Relinked 在这里被静默吞掉
+}
+```
+
+表现极具误导性：**单元测试全过、库内 `resolve_thumbnail` 能正确解析出图片路径、但用户界面（资源管理器）仍无图**。因为 Shell 实际调用的是 `com.rs` 那条路径，而不是 `resolve_thumbnail`。
+
+## 可复用做法
+
+1. **加变体后用 `grep` 找全部消费点**：`Lookup::Hit` 这类匹配臂名就是最好的搜索词。本轮改完才发现 `com.rs`、`cache.rs`、`preview.rs` 三处中漏了一处。
+2. **`_ => None` / `_ => {}` 是危险信号**：新增变体时它会安静吸收，编译不报错。若 enum 语义上"不该有未列举的分支"，宁可写穷举 match 让编译器强制更新（Rust 的 non-exhaustive 检查正是为此）。
+3. **测试要覆盖"用户实际走的那条路径"**，不只是"逻辑所在的那条路径"。本轮 `resolve_thumbnail` 的测试是通过的，但 Shell 根本不调它。
+4. 排查这类问题的有效手段：**分层做对照实验**（库内解析 vs API 调用），一层通一层不通就能立刻定位到"中间还有一条自己的实现"。
+
+适用范围：任何语言/任何 enum/联合类型扩展。尤其容易发生在"同一份领域逻辑被复制到多个入口"的项目里。
+
+## 附带教训：自造对照实验的判读要谨慎
+
+本轮我做过一个"阶段1 仅回配 / 阶段2 写直接缓存"的对照实验，看到"阶段1 无图、阶段2 有图"就推断成"Shell 按路径缓存了否定结果"，这个结论是**错的** —— 真实原因是 com.rs 丢弃 Relinked。教训：对照实验只能排除变量，**不能替代代码审查**；当实验结果指向"外部系统有某种黑箱行为"时，先复查自己这一侧有没有漏掉的调用点。
 
 ## 行动指南 Action Guide
 
@@ -3948,40 +4122,65 @@ Linux 实机需优先验证的四条（按风险排序）：① asset 协议读�
 **环境备忘**：`vmrun.exe` 在 `C:\Program Files (x86)\VMware\VMware Workstation\`；取 guest 输出须重定向到文件再 `CopyFileFromGuestToHost`（runScriptInGuest 不回传 stdout）；麒麟 VM 已关机（`Total running VMs: 0`）；`src-tauri/target` 曾有 ACL 写入拒绝，已修复，备份在未入库的 `.acl-recovery/`（**勿删**）。
 
 **硬约束**：Linux 支持至今**零实机运行验证**，任何文档/汇报都不得表述为"已支持"或"已验证"。
-- [2026-12-22 11:05] [行动指南] 缩略图与预览窗格：用户实测已闭环（刷新目录即更新），无未验收项，剩批量生成等可选增强 — 缩略图/预览窗格功能的后续行动与环境约束。**用户实测已闭环**：重新生成缩略图后**刷新目录（F5）**，资源管理器缩略图即更新。功能侧无未验收项。
+- [2026-12-22 11:05] [行动指南] 缩略图与预览窗格：含移动跟随（回配），剩复制成两份不配等刻意限制 — 缩略图/预览窗格功能的后续行动与环境约束。**用户实测已闭环**：重新生成缩略图后刷新目录（F5）即更新；移动/重命名模型后缩略图自动跟随（回配）。
 
 **已完成并真机验证**
 1. 安装器集成（DLL 随 `bundle.resources` 打包、NSIS installerHooks 自动注册清理）
-2. 资源管理器预览窗格大图（`IPreviewHandler`）
+2. 资源管理器预览窗格大图（`IPreviewHandler`，独立 CLSID）
 3. 缩略图上下黑边 → 改正方形视锥取景
-4. 预览图不更新 → `IThumbnailStreamCache::SetThumbnailStream` 直接写 Explorer 缓存，**且必须按 `[16,32,48,64,96,256]` 逐档位写**（缓存键含尺寸）
+4. 预览图不更新 → `IThumbnailStreamCache::SetThumbnailStream` 直接写 Explorer 缓存，**必须按 `[16,32,48,64,96,256]` 逐档位写**（缓存键含尺寸）
 5. 启动打开时多余的「正在打开」toast 已删除（进度只由 `LoadingOverlay` 反馈）
-6. 用户实测：刷新目录后缩略图更新 ✅
+6. **移动/重命名模型后缩略图自动跟随** → 回配机制（`pick_relink_candidate`，大小精确相等 + mtime 差 ≤2 秒，多条匹配放弃）
 
 **正确的效果表述（别写过头）**
 - 能保证：写缓存后**数据层**是新的，任何**新发起**的取图请求都拿到新图
 - 不能保证：**已显示在屏幕上**的缩略图何时重绘——由资源管理器自己的重绘时机决定
 - 所以是「刷新后更新」，**不是**「无需任何操作即更新」
 
-**还剩的事（都不紧迫）**
-1. 批量生成缩略图。
-2. 已有旧缩略图**不会自动重算**，需重新点一次「生成缩略图」才会变成无黑边版本。
-3. 代码签名（用户已决定不做，首次运行仍提示"未知发布者"）。
-4. 卸载**不清**缩略图缓存（随"删除应用数据"勾选项一起删）——刻意如此。
+**仍存在的限制（刻意取舍，不是缺陷）**
+- 同一文件**复制**成两份时不会回配（无法判断归属），两处需各自生成一次。
+- 已有旧缩略图不会自动重算，需重新生成才变无黑边版本。
 
 **必须记住的约束**
-- 缓存只写 `<home>/.model-viewer/app/thumbs`，**绝不改动用户模型目录**；缓存键/元数据字段改动 = 旧缓存全部失效，`model-thumb-core` 与两侧必须同步。
-- 只有**生成过**的模型有缩略图/预览；Web 预览无此能力（抛 `THUMBNAIL_UNSUPPORTED`）。
-- 该能力**仅 Windows**。
-- **两个能力两个 CLSID**：缩略图 `{7D3B9C14-…}`、预览 `{4A8C2F91-…}`，同 Dll 按 `rclsid` 分派；两个都必须带 `DisableProcessIsolation=1`。
-- **刷新缩略图唯一有效路径**：`IThumbnailStreamCache::SetThumbnailStream`（CLSID `{CBE0FED3-…}`，`windows` crate 常量名 `ThumbnailStreamCache`），**必须逐档位写**。所有 `SHChangeNotify` 变体实测无效，不要再试。
+- 缓存只写 `<home>/.model-viewer/app/thumbs`，**绝不改动用户模型目录**；缓存键/元数据字段改动 = 旧缓存全失效，`model-thumb-core` 与两侧必须同步。
+- 绑定方式：**绝对路径**归一化后的 FNV-1a 64 作键，不看文件内容；元数据的 `sourcePath` 不参与定位（只排障）。
+- **两个能力两个 CLSID**：缩略图 `{7D3B9C14-…}`、预览 `{4A8C2F91-…}`，同 Dll 按 `rclsid` 分派；都必须带 `DisableProcessIsolation=1`。
+- **刷新缩略图唯一有效路径**：`IThumbnailStreamCache::SetThumbnailStream`（CLSID `{CBE0FED3-…}`，`windows` crate 常量名 `ThumbnailStreamCache`），必须逐档位写。所有 `SHChangeNotify` 变体实测无效。
+- **新增 `Lookup` 变体必须同步所有消费点**：`com.rs`（Shell 主路径）、`cache.rs`、`preview.rs`。`com.rs` 曾漏掉 `Relinked` 导致"库内能解析、界面无图"。
 - `src-tauri/resources/model_thumb_shell.dll` 是构建产物、已 gitignore；由 `scripts/build-thumbnail-shell.mjs` 构建后复制。
+- **升级安装的坑**：explorer 会一直持有旧 DLL，导致 NSIS 覆盖失败（安装成功但 DLL 仍是旧的）。正确做法：停 explorer → 把旧 DLL 改名或删除 → 装 → 再启 explorer。
+- **打包的坑**：`pnpm tauri build` 有时只 `Built application` 而不重新打 bundle；先删旧安装包再打包可强制重打。验证方法是 `7z l <setup.exe>` 看内部 DLL 时间戳。
 - 从源码运行需手动跑 `scripts/register-thumbnail.ps1`；装机版无需额外操作。
-- 验证入口（`src-tauri/crates/model-thumb-shell`）：`shell_probe`、`controlled_probe`、`dib_probe`、`preview_probe`、`push_cache_probe`、`real_model_probe`、`size_probe`、`multi_size_probe`、`real_model_multi_size_probe`、`bust_probe`（已 `#[ignore]`）。跑前必须先注册 DLL；预览测试须 `ShowWindow` + 泵消息队列。
-- **排查"加载卡住"先截图**：Tauri 渲染在 `msedgewebview2.exe` 子进程，只看主进程 CPU/内存会严重低估；加载成功路径**无日志**。
+- 验证入口（`src-tauri/crates/model-thumb-shell`）：`shell_probe`、`controlled_probe`、`dib_probe`、`preview_probe`、`push_cache_probe`、`real_model_probe`、`size_probe`、`multi_size_probe`、`real_model_multi_size_probe`、`relink_move_probe`、`relink_user_scenario_probe`、`relink_vs_negcache_probe`、`bust_probe`（已 `#[ignore]`）。跑前必须先注册 DLL；预览测试须 `ShowWindow` + 泵消息队列。
+- **排查"加载卡住"先截图**：Tauri 渲染在 `msedgewebview2.exe` 子进程，只看主进程 CPU/内存会严重低估；加载成功路径无日志。
 - 若某台机器不显示缩略图/预览：第一查**文件默认打开程序**，第二查 Explorer 缩略图缓存（F5）。
 
-**环境现状**：版本 **1.1.0**；扩展随安装包装到 `D:\Programs\ModelViewer\`，注册在 HKCU；远端 `origin/main` = `8e71e30`；用户真实缩略图缓存完好。
+**环境现状**：版本 **1.2.0**（当前 HEAD `36cef80`）；扩展装在 `D:\Programs\ModelViewer\`，注册在 HKCU；用户真实缩略图缓存完好。
+- [2026-12-24 11:34] [行动指南] 更新日志/版本号三方案已选定为方案 2 并完成（见 987c505f4329） — 方案 2 已由用户选定并**实施完成**（`a68e3aa` + `f86d7b2`，HEAD = f86d7b2，已推送）。本条的待决策性质已失效，详见记忆 [987c505f4329]「更新日志已交付：应用内面板 + CHANGELOG.md，版本升到 1.2.0」。
+
+实际落地情况（取代原先的三选一描述）：
+- 方案 2 全做：仓库 `CHANGELOG.md`（Keep a Changelog，含 1.0.0/1.1.0/1.2.0）+ 应用内「设置 → 关于 → 更新日志」折叠面板（数据源 `src/constants/changelog.js`）。
+- 版本号同时升到 **1.2.0**，四处同步：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`（锁文件手改，不依赖 cargo 自动推导）。
+
+仍未做的（需要用户要求才动）：1.2.0 安装包未打包；更新日志面板未在真实窗口目视确认；`git tag` 仍为 0，未建立发布追溯。
+- [2026-12-24 11:41] [行动指南] 更新日志后续：面板未目视确认、1.2.0 未打包、发版固定动作 — 待办（用户尚未要求，勿擅自开始）：
+
+1. **目视确认更新日志面板样式**——「设置 → 关于」的折叠面板从未在真实窗口里看过。本机 dev server 有环境问题：node 进程能起来，但 `http://127.0.0.1:5173` 拒绝连接（`Get-NetTCPConnection` 也查不到监听），两次尝试均失败。若需前端交互验证，换一条路（例如 `pnpm tauri dev` 直接开桌面窗口，或用已构建的 dist + `vite preview`）。
+2. **1.2.0 安装包尚未打包**——目前只改了版本号，`ModelViewer_1.2.0_x64-setup.exe` 未产出。需要时跑 `pnpm tauri build`，并按既有清单核对 `FileVersion`/`ProductVersion`、覆盖安装、7 种扩展名关联。
+3. **后续发版的固定动作**（已写进 CHANGELOG.md 头部约定）：改 `CHANGELOG.md` 的「未发布」段 → 同时改 `src/constants/changelog.js`（否则 changelog.test.js 会失败）→ 三处声明升版本号 + 手动改 `Cargo.lock` → 更新 README「## 版本」段。
+
+环境约束：`git tag` 仍为 0，发布点不可追溯；用户未要求打 tag，不要主动创建。
+- [2026-12-24 11:42] [行动指南] 发布到 GitHub：说明与 README 已就绪，仅剩用户网页建 Release — 状态更新（2026-12-24）：**三项前置中的后两项已完成并推送**（`89f8035`），标签与发版说明已就绪：
+
+- ✅ 生成 `release-notes-v1.2.0.md`（仓库根，从 CHANGELOG 抽 1.2.0 段 + 下载表 + SHA-256 + 安装说明 + 已知限制）
+- ✅ README 顶部加「下载」小节指向 Releases，并补上版本段漏掉的 1.2.0 安装包条目
+- ✅ 安装包已由用户自行打包：`src-tauri/target/release/bundle/nsis/ModelViewer_1.2.0_x64-setup.exe`（15,596,092 字节，FileVersion/ProductVersion 均为 1.2.0，SHA-256 = 2659175C082BA43AC0D6450ED26C72428499B08A2CB897FCB0F77311C9648000，已与文档交叉核对）
+
+**尚未完成（用户要自己网页操作）**：在 GitHub 建 Release —— Draft a new release → 新 tag `v1.2.0` → Target `main` → 标题 `v1.2.0 — 骨架显示` → 粘贴 release-notes-v1.2.0.md → 拖入上述 exe → Publish。
+
+粘贴前必须处理一点：release notes 里 `[CHANGELOG.md](../blob/main/CHANGELOG.md)` 是相对链接，**Release 描述不解析**，需替换为 `https://github.com/shiNeZer0/model-viewer/blob/main/CHANGELOG.md`。
+
+环境约束：本机无 `gh` CLI，agent 无法代做上传或登录；`git tag` 仍为 0（tag 将由网页发版时创建）。可选的 CI 自动化（`.github/workflows` + `tauri-apps/tauri-action`）用户未要求，且本项目还需额外构建缩略图 Shell DLL，比常规 Tauri 项目复杂。
 
 ## 备注 Notes
 
