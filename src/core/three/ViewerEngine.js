@@ -1307,8 +1307,8 @@ export class ViewerEngine {
     return {
       ...this.modelBones,
       visible: Boolean(this.bones?.visible),
-      // 真正画出来的线段数/关节数：0 说明开关开着但没有可画的东西（例如全被隐藏）
-      drawn: { ...(this.bones?.drawn ?? { segments: 0, joints: 0 }) },
+      // 真正画出来的骨骼数/线段数：0 说明开关开着但没有可画的东西（例如全被隐藏）
+      drawn: { ...(this.bones?.drawn ?? { bones: 0, segments: 0 }) },
     }
   }
 

@@ -2,14 +2,17 @@ import { Bone, BoxGeometry, Box3, Group, Mesh, MeshStandardMaterial, Scene, Vect
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  BONE_EDGE_COUNT,
   BoneOverlay,
-  SKELETON_JOINT_SIZE,
+  SKELETON_LINE_COLOR,
   analyzeModel,
   collectBones,
   collectVisibleBones,
   computeBoneBox,
+  computeBoneSegments,
   hasRenderableGeometry,
   measureModelBox,
+  pushOctahedralBone,
 } from './boneGizmos.js'
 
 /** 造一棵纯骨骼树：hip → chest → head，每根骨骼依次向上 1 个单位 */
@@ -35,6 +38,16 @@ function buildMeshModel() {
   root.add(new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial()))
   root.updateWorldMatrix(true, true)
   return root
+}
+
+/** 把 LineSegments 的坐标读成 [[x,y,z], ...] 便于断言 */
+function readPoints(geometry, count) {
+  const attr = geometry.getAttribute('position')
+  const points = []
+  for (let index = 0; index < count; index += 1) {
+    points.push([attr.getX(index), attr.getY(index), attr.getZ(index)])
+  }
+  return points
 }
 
 describe('collectBones / collectVisibleBones', () => {
@@ -150,6 +163,172 @@ describe('computeBoneBox / measureModelBox', () => {
   })
 })
 
+/*
+ * 八面体骨骼的核心：three 的 Bone 只有位置（head），没有 Blender 那样的 tail，
+ * 因此"朝向与长度"必须推导。下面覆盖三条推导路径与它们的优先级。
+ */
+describe('computeBoneSegments（推导 head/tail）', () => {
+  it('有子骨骼时 tail 落在子骨骼位置（骨骼为驱动子骨骼而存在）', () => {
+    const { root, bones } = buildBoneOnlyModel({ bones: 3 })
+    const segments = computeBoneSegments(collectBones(root))
+    const [first, second, third] = segments
+
+    // bone-0 在 y=1，其子 bone-1 在 y=2
+    expect(first.head.toArray()).toEqual([0, 1, 0])
+    expect(first.tail.toArray()).toEqual([0, 2, 0])
+    expect(first.length).toBeCloseTo(1, 6)
+    expect(second.tail.toArray()).toEqual([0, 3, 0])
+    // 末端的 bone-2 无子骨骼，走"沿父方向延长"
+    expect(third.head.toArray()).toEqual([0, 3, 0])
+    expect(third.tail.toArray()).toEqual([0, 4, 0])
+    expect(bones).toHaveLength(3)
+  })
+
+  it('多个子骨骼时 tail 取子骨骼位置的均值', () => {
+    const root = new Group()
+    const parent = new Bone()
+    parent.position.set(0, 0, 0)
+    const childA = new Bone()
+    childA.position.set(1, 0, 0)
+    const childB = new Bone()
+    childB.position.set(-1, 2, 0)
+    parent.add(childA, childB)
+    root.add(parent)
+    root.updateWorldMatrix(true, true)
+
+    const segment = computeBoneSegments(collectBones(root)).find((item) => item.bone === parent)
+    // (1,0,0) 与 (-1,2,0) 的均值是 (0,1,0)
+    expect(segment.tail.x).toBeCloseTo(0, 6)
+    expect(segment.tail.y).toBeCloseTo(1, 6)
+  })
+
+  it('叶子骨骼沿自身相对父骨骼的方向等长延长', () => {
+    const root = new Group()
+    const a = new Bone()
+    a.position.set(0, 0, 0)
+    const b = new Bone()
+    b.position.set(3, 4, 0) // 长度 5，方向 (0.6, 0.8, 0)
+    a.add(b)
+    root.add(a)
+    root.updateWorldMatrix(true, true)
+
+    const leaf = computeBoneSegments(collectBones(root)).find((item) => item.bone === b)
+    // 沿同一方向再延长 5 → (6, 8, 0)
+    expect(leaf.tail.x).toBeCloseTo(6, 6)
+    expect(leaf.tail.y).toBeCloseTo(8, 6)
+    expect(leaf.length).toBeCloseTo(5, 6)
+  })
+
+  it('单根骨骼推导不出方向时用 fallbackLength 兜底，仍然有长度', () => {
+    const root = new Group()
+    const only = new Bone()
+    root.add(only)
+    root.updateWorldMatrix(true, true)
+
+    const segment = computeBoneSegments(collectBones(root), { fallbackLength: 2 })[0]
+    expect(segment.length).toBeCloseTo(2, 6)
+    expect(segment.tail.distanceTo(segment.head)).toBeCloseTo(2, 6)
+  })
+
+  it('子骨骼与自身重合（退化绑定）时不当成有效子骨骼，继续走兜底', () => {
+    const root = new Group()
+    const a = new Bone()
+    const b = new Bone() // 位置与 a 完全相同
+    a.add(b)
+    root.add(a)
+    root.updateWorldMatrix(true, true)
+
+    const segment = computeBoneSegments(collectBones(root), { fallbackLength: 3 }).find(
+      (item) => item.bone === a,
+    )
+    expect(segment.length).toBeCloseTo(3, 6)
+  })
+
+  it('空输入返回空数组，不抛错', () => {
+    expect(computeBoneSegments([])).toEqual([])
+    expect(computeBoneSegments(null)).toEqual([])
+  })
+})
+
+describe('pushOctahedralBone（八面体线框）', () => {
+  const segment = {
+    head: new Vector3(0, 0, 0),
+    tail: new Vector3(0, 1, 0),
+    length: 1,
+  }
+
+  it('产出 12 条线段（head→腰 4 + 腰→tail 4 + 腰框 4），每条 6 个数', () => {
+    const out = []
+    pushOctahedralBone(segment, {}, out)
+    expect(BONE_EDGE_COUNT).toBe(12)
+    expect(out).toHaveLength(BONE_EDGE_COUNT * 6)
+  })
+
+  it('首尾端点分别落在 head 与 tail 上（形状沿骨骼轴展开）', () => {
+    const out = []
+    pushOctahedralBone(segment, {}, out)
+    const points = []
+    for (let index = 0; index < out.length; index += 3) points.push(out.slice(index, index + 3))
+
+    // head→腰 的 4 条线段从 head 出发
+    for (let index = 0; index < 4; index += 1) {
+      expect(points[index * 2]).toEqual([0, 0, 0])
+    }
+    // 腰→tail 的 4 条线段都终止于 tail
+    for (let index = 4; index < 8; index += 1) {
+      expect(points[index * 2 + 1][1]).toBeCloseTo(1, 6)
+    }
+  })
+
+  it('腰部是四条棱围成的方框，与骨骼轴垂直（腰宽非零）', () => {
+    const out = []
+    pushOctahedralBone(segment, { widthRatio: 0.2, waistRatio: 0.1 }, out)
+    const points = []
+    for (let index = 0; index < out.length; index += 3) points.push(out.slice(index, index + 3))
+
+    // 腰部四角是 head→腰 那 4 条线段的终点
+    const corners = [0, 1, 2, 3].map((index) => points[index * 2 + 1])
+    for (const corner of corners) {
+      // 腰位置在 y=0.1（沿轴 10%），横截面在 XZ 平面
+      expect(corner[1]).toBeCloseTo(0.1, 6)
+      expect(Math.hypot(corner[0], corner[2])).toBeCloseTo(1 * 0.2, 6)
+    }
+  })
+
+  it('任意朝向的骨骼都能得到稳定的腰框（不会退化成一条线）', () => {
+    const directions = [
+      new Vector3(1, 0, 0),
+      new Vector3(0, 1, 0),
+      new Vector3(0, 0, 1),
+      new Vector3(1, 1, 1).normalize(),
+      new Vector3(0.001, 1, 0).normalize(),
+    ]
+    for (const direction of directions) {
+      const out = []
+      pushOctahedralBone(
+        { head: new Vector3(0, 0, 0), tail: direction.clone(), length: 1 },
+        {},
+        out,
+      )
+      const corners = [0, 1, 2, 3].map((index) => [
+        out[index * 6 + 3],
+        out[index * 6 + 4],
+        out[index * 6 + 5],
+      ])
+      // 四个腰角必须各不相同（退化时会重合）
+      const distinct = new Set(corners.map((corner) => corner.map((v) => v.toFixed(6)).join(',')))
+      expect(distinct.size).toBe(4)
+    }
+  })
+
+  it('退化输入（零长度/缺字段）不写入坐标，也不抛错', () => {
+    const out = []
+    pushOctahedralBone({ head: new Vector3(0, 0, 0), tail: new Vector3(0, 0, 0), length: 0 }, {}, out)
+    expect(out).toHaveLength(0)
+    expect(() => pushOctahedralBone({}, {}, out)).not.toThrow()
+  })
+})
+
 describe('BoneOverlay', () => {
   it('需要 Scene，否则立即报错', () => {
     expect(() => new BoneOverlay(null)).toThrow()
@@ -160,10 +339,10 @@ describe('BoneOverlay', () => {
     const overlay = new BoneOverlay(scene)
     expect(overlay.visible).toBe(false)
     expect(overlay.group.visible).toBe(false)
-    expect(overlay.update()).toEqual({ segments: 0, joints: 0 })
+    expect(overlay.update()).toEqual({ bones: 0, segments: 0 })
   })
 
-  it('attach 后显示时按父子关系画出线段与关节', () => {
+  it('attach 后显示时按八面体画出骨骼线（每根骨骼 12 条线段）', () => {
     const scene = new Scene()
     const overlay = new BoneOverlay(scene)
     const { root } = buildBoneOnlyModel({ bones: 3 })
@@ -171,12 +350,10 @@ describe('BoneOverlay', () => {
     overlay.attach(root)
     overlay.setVisible(true)
 
-    // 3 根骨骼 → 3 个关节；根骨骼没有骨骼父级 → 2 条线段
     expect(overlay.boneCount).toBe(3)
-    expect(overlay.drawn).toEqual({ segments: 2, joints: 3 })
+    expect(overlay.drawn).toEqual({ bones: 3, segments: 3 * BONE_EDGE_COUNT })
     expect(overlay.group.visible).toBe(true)
-    expect(overlay.lineGeometry.drawRange.count).toBe(4)
-    expect(overlay.jointGeometry.drawRange.count).toBe(3)
+    expect(overlay.lineGeometry.drawRange.count).toBe(3 * BONE_EDGE_COUNT * 2)
   })
 
   /*
@@ -186,58 +363,41 @@ describe('BoneOverlay', () => {
    * 线段的第二个端点于是等于父骨骼坐标 —— 两端点重合、长度为 0，
    * 屏幕上就只剩关节点。只断言"线段数量"发现不了它，必须断言**端点坐标**。
    */
-  it('每条线段的两个端点分别落在父骨骼与子骨骼上（不能重合）', () => {
+  it('八面体顶点确实沿骨骼轴展开，不存在零长度线段', () => {
     const scene = new Scene()
     const overlay = new BoneOverlay(scene)
-    const { root, bones } = buildBoneOnlyModel({ bones: 3 })
+    const { root } = buildBoneOnlyModel({ bones: 3 })
 
     overlay.attach(root)
     overlay.setVisible(true)
 
-    // buildBoneOnlyModel 里每根骨骼相对父级 y+1，根骨骼位于 y=1
-    const expected = [
-      { parent: [0, 1, 0], child: [0, 2, 0] }, // bone-0 → bone-1
-      { parent: [0, 2, 0], child: [0, 3, 0] }, // bone-1 → bone-2
-    ]
+    const count = overlay.lineGeometry.drawRange.count
+    const points = readPoints(overlay.lineGeometry, count)
+    expect(points.length).toBe(count)
 
-    const attr = overlay.lineGeometry.getAttribute('position')
-    expected.forEach((segment, index) => {
-      const offset = index * 2
-      expect([attr.getX(offset), attr.getY(offset), attr.getZ(offset)]).toEqual(segment.parent)
-      expect([
-        attr.getX(offset + 1),
-        attr.getY(offset + 1),
-        attr.getZ(offset + 1),
-      ]).toEqual(segment.child)
-      // 线段长度必须非零，否则"画了但看不见"
-      expect(attr.getY(offset)).not.toBeCloseTo(attr.getY(offset + 1), 6)
-    })
-
-    // 关节点同样落在各自的骨骼上
-    const jointAttr = overlay.jointGeometry.getAttribute('position')
-    const jointPositions = [0, 1, 2].map((index) => [
-      jointAttr.getX(index),
-      jointAttr.getY(index),
-      jointAttr.getZ(index),
-    ])
-    expect(jointPositions).toEqual([
-      [0, 1, 0],
-      [0, 2, 0],
-      [0, 3, 0],
-    ])
-    expect(bones).toHaveLength(3)
+    // 逐条线段检查长度非零（退化时"画了但看不见"）
+    for (let index = 0; index < points.length; index += 2) {
+      const from = new Vector3(...points[index])
+      const to = new Vector3(...points[index + 1])
+      expect(from.distanceTo(to)).toBeGreaterThan(1e-6)
+    }
   })
 
-  it('只有一根骨骼时仍画得出关节（SkeletonHelper 在这里会一段线都没有）', () => {
+  it('骨骼线的世界坐标随模型根平移（摆放/贴地后骨架跟着走）', () => {
     const scene = new Scene()
     const overlay = new BoneOverlay(scene)
-    const { root } = buildBoneOnlyModel({ bones: 1 })
+    const { root } = buildBoneOnlyModel({ bones: 2 })
     overlay.attach(root)
     overlay.setVisible(true)
 
-    expect(overlay.drawn.segments).toBe(0)
-    expect(overlay.drawn.joints).toBe(1)
-    expect(overlay.jointGeometry.drawRange.count).toBe(1)
+    const before = readPoints(overlay.lineGeometry, overlay.lineGeometry.drawRange.count)
+    root.position.set(5, 0, 0)
+    root.updateWorldMatrix(true, true)
+    overlay.update()
+    const after = readPoints(overlay.lineGeometry, overlay.lineGeometry.drawRange.count)
+
+    // 每个顶点都应整体平移 5（世界坐标是重算出来的，不是缓存旧值）
+    expect(after[0][0] - before[0][0]).toBeCloseTo(5, 6)
   })
 
   it('隐藏的骨骼不进入绘制（与层级树的隐藏语义一致）', () => {
@@ -246,12 +406,12 @@ describe('BoneOverlay', () => {
     const { root, bones } = buildBoneOnlyModel({ bones: 3 })
     overlay.attach(root)
     overlay.setVisible(true)
-    expect(overlay.drawn.joints).toBe(3)
+    expect(overlay.drawn.bones).toBe(3)
 
-    // 隐藏末端的 head：它自己不再画，前面两根骨骼与它们之间的连线保留
+    // 隐藏末端的 head：它自己不再画
     bones[2].visible = false
     overlay.update()
-    expect(overlay.drawn).toEqual({ segments: 1, joints: 2 })
+    expect(overlay.drawn.bones).toBe(2)
   })
 
   it('隐藏中间骨骼会连带隐藏整棵子树（父级隐藏即子树不可见）', () => {
@@ -263,8 +423,8 @@ describe('BoneOverlay', () => {
 
     bones[1].visible = false
     overlay.update()
-    // 只剩根骨骼：1 个关节、没有连线（它的父级不是骨骼）
-    expect(overlay.drawn).toEqual({ segments: 0, joints: 1 })
+    // 只剩根骨骼
+    expect(overlay.drawn.bones).toBe(1)
   })
 
   it('关掉开关后 group 隐藏，再打开会重算顶点', () => {
@@ -277,11 +437,11 @@ describe('BoneOverlay', () => {
 
     overlay.setVisible(false)
     expect(overlay.group.visible).toBe(false)
-    expect(overlay.drawn.joints).toBe(0)
+    expect(overlay.drawn.bones).toBe(0)
 
     overlay.setVisible(true)
     expect(overlay.group.visible).toBe(true)
-    expect(overlay.drawn.joints).toBe(2)
+    expect(overlay.drawn.bones).toBe(2)
   })
 
   it('detach 后不再绘制，也不残留旧模型的顶点范围', () => {
@@ -296,7 +456,6 @@ describe('BoneOverlay', () => {
     expect(overlay.boneCount).toBe(0)
     expect(overlay.group.visible).toBe(false)
     expect(overlay.lineGeometry.drawRange.count).toBe(0)
-    expect(overlay.jointGeometry.drawRange.count).toBe(0)
   })
 
   it('反复 update 复用同一套缓冲区（不逐帧重建属性）', () => {
@@ -329,22 +488,21 @@ describe('BoneOverlay', () => {
     overlay.setVisible(true)
 
     const lineDispose = vi.spyOn(overlay.lines.material, 'dispose')
-    const jointDispose = vi.spyOn(overlay.joints.material, 'dispose')
     overlay.dispose()
 
     expect(lineDispose).toHaveBeenCalledTimes(1)
-    expect(jointDispose).toHaveBeenCalledTimes(1)
     expect(overlay.group.parent).toBe(null)
     expect(overlay.modelRoot).toBe(null)
   })
 
-  it('关节标记按屏幕像素绘制（模型尺度差异不影响可见性）', () => {
+  it('金色线材质、穿透显示（结构与参考观感一致）', () => {
     const scene = new Scene()
     const overlay = new BoneOverlay(scene)
-    expect(overlay.joints.material.sizeAttenuation).toBe(false)
-    expect(overlay.joints.material.size).toBe(SKELETON_JOINT_SIZE)
+    // 默认色就是 Blender 那种金黄
+    expect(SKELETON_LINE_COLOR).toBe(0xf5c542)
+    expect(overlay.lines.material.color.getHex()).toBe(SKELETON_LINE_COLOR)
     // 骨骼是结构信息：被网格包住也要看得见
-    expect(overlay.joints.material.depthTest).toBe(false)
     expect(overlay.lines.material.depthTest).toBe(false)
+    expect(overlay.lines.material.depthWrite).toBe(false)
   })
 })

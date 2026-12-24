@@ -27,19 +27,32 @@ import {
   Group,
   LineBasicMaterial,
   LineSegments,
-  Points,
-  PointsMaterial,
   Vector3,
 } from 'three'
 
-/** 骨骼连线颜色：偏青蓝，与线框覆盖层（7fb2ff）、选中描边（橙红）都能区分开 */
-export const SKELETON_LINE_COLOR = 0x4ec9e0
-/** 关节标记颜色：暖黄，与包围盒标注同色系，一眼能看出"这是辅助信息而不是模型" */
-export const SKELETON_JOINT_COLOR = 0xffd166
-/** 关节标记的屏幕像素直径（与光源标记同一套 sizeAttenuation:false 取舍） */
-export const SKELETON_JOINT_SIZE = 9
+/**
+ * 骨骼线颜色：金色。
+ *
+ * 为什么是金色而不是之前的青蓝：目标观感对标 Blender 的八面体骨骼（octahedral bones），
+ * 它的默认色就是这种偏暖的金黄，在深浅背景上都够醒目，也不会和线框覆盖层（7fb2ff）
+ * 或选中描边（橙红 ff6b35）混淆。
+ */
+export const SKELETON_LINE_COLOR = 0xf5c542
+
+/** 八面体中段的「腰宽」相对骨骼长度的比例（Blender 默认约 0.1，这里取其量级） */
+export const BONE_OCTAHEDRAL_WIDTH_RATIO = 0.12
+/** 八面体的腰位置：沿 head→tail 的 10% 处（Blender 的 octahedral 也是靠近 head 处最宽） */
+export const BONE_OCTAHEDRAL_WAIST_RATIO = 0.1
+/** 叶子骨骼在推导不出方向时，按骨架整体尺度取的相对长度 */
+export const BONE_FALLBACK_LENGTH_RATIO = 0.08
+/**
+ * 每根八面体骨骼画出的线段数：head→腰 4 条 + 腰→tail 4 条 + 腰部方框 4 条 = 12。
+ * 缓冲容量按它折算，改形状时必须同步（ensureCapacity 依赖这个常量）。
+ */
+export const BONE_EDGE_COUNT = 12
 
 const scratchVector = new Vector3()
+const scratchVectorB = new Vector3()
 
 /** 收集全部骨骼（含被隐藏的节点）：分析口径不能受可见性影响 */
 export function collectBones(root) {
@@ -150,6 +163,134 @@ export function measureModelBox(root) {
 }
 
 /**
+ * 推导每根骨骼的 head（起点）与 tail（终点）世界坐标。
+ *
+ * **这是画成八面体骨骼的关键，也是 three 与 Blender 的语义差异所在**：
+ * Blender 的 Bone 有明确的 head/tail 两个端点；three 的 `Bone` **只有位置**（相当于 head），
+ * 没有 tail。因此每根骨骼的"朝向与长度"必须推导：
+ *
+ * 1. 有子骨骼 → tail 落在**子骨骼的均值位置**（Blender 对多子骨骼也是取平均）。
+ *    这是最贴近绑定意图的推断：骨骼本来就是为了驱动它的子骨骼。
+ * 2. 叶子骨骼（无子骨骼）→ 沿**自身相对父骨骼的方向**等长延长一段。
+ *    这样末端骨骼指向与整条链一致，看上去像自然的延长线。
+ * 3. 以上都推不出（单根骨骼 / 方向退化 / 与父骨骼重合）→ 用 `fallbackLength`
+ *    沿 +Y 摆一条。宁可画成一小段也不要不画，否则又回到"什么都看不见"。
+ *
+ * @param {Array} bones 骨骼列表（应是同一个坐标系下的）
+ * @param {{fallbackLength?: number}} options
+ * @returns {Array<{bone: object, head: Vector3, tail: Vector3, length: number}>}
+ */
+export function computeBoneSegments(bones, { fallbackLength = 1 } = {}) {
+  if (!Array.isArray(bones) || !bones.length) return []
+
+  const safeFallback =
+    Number.isFinite(fallbackLength) && fallbackLength > 1e-9 ? fallbackLength : 1
+
+  // 先取一次世界坐标：后面要反复用，避免每根骨骼重复 updateWorldMatrix
+  const entries = bones.map((bone) => {
+    bone.updateWorldMatrix(true, false)
+    return { bone, head: new Vector3().setFromMatrixPosition(bone.matrixWorld) }
+  })
+  const byBone = new Map(entries.map((entry) => [entry.bone, entry]))
+
+  return entries.map(({ bone, head }) => {
+    // 1) 有子骨骼：tail = 子骨骼位置的均值
+    const childHeads = (bone.children ?? [])
+      .filter((child) => child?.isBone)
+      .map((child) => byBone.get(child)?.head)
+      .filter(Boolean)
+
+    if (childHeads.length) {
+      const average = childHeads
+        .reduce((sum, point) => sum.add(point), new Vector3())
+        .divideScalar(childHeads.length)
+      const length = head.distanceTo(average)
+      // 子骨骼与自身重合（退化绑定）：继续往下走兜底逻辑
+      if (length > 1e-6) {
+        return { bone, head, tail: average, length }
+      }
+    }
+
+    // 2) 叶子骨骼：沿"父骨骼 → 自身"的方向等长延长
+    const parent = bone.parent
+    if (parent?.isBone) {
+      const parentHead = byBone.get(parent)?.head
+      if (parentHead) {
+        const direction = new Vector3().subVectors(head, parentHead)
+        const parentLength = direction.length()
+        if (parentLength > 1e-6) {
+          const tail = new Vector3().copy(head).addScaledVector(direction, 1)
+          return { bone, head, tail, length: parentLength }
+        }
+      }
+    }
+
+    // 3) 兜底：单根骨骼或用尽信息，沿 +Y 摆一段固定长度
+    const tail = new Vector3(head.x, head.y + safeFallback, head.z)
+    return { bone, head, tail, length: safeFallback }
+  })
+}
+
+/**
+ * 把一根骨骼展开成八面体所需的线段端点（纯函数，返回扁平坐标数组）。
+ *
+ * 八面体形状：head → 一个横截面的四个顶点 → tail，共 8 条棱
+ * （4 条 head 到腰、4 条腰到 tail）+ 腰部方框 4 条边。这里只画**外轮廓棱**
+ * （head/腰/tail 之间的 8 条），与 Blender 的观感一致：看起来是"菱形骨架"而不是实心体。
+ *
+ * 横截面朝向的选取：优先用任意不与骨骼轴平行的参考向量叉乘出正交基，
+ * 这样**任意朝向的骨骼**都能得到稳定的腰框，不会在轴翻转时抖成一条线。
+ *
+ * @param {{head: Vector3, tail: Vector3, length: number}} segment
+ * @param {{widthRatio?: number, waistRatio?: number}} options
+ * @param {number[]} out 输出数组（push 坐标三元组，每条线段 6 个数）
+ * @returns {number} 写入的坐标个数
+ */
+export function pushOctahedralBone(
+  segment,
+  { widthRatio = BONE_OCTAHEDRAL_WIDTH_RATIO, waistRatio = BONE_OCTAHEDRAL_WAIST_RATIO } = {},
+  out = [],
+) {
+  const { head, tail, length } = segment
+  if (!head || !tail || !Number.isFinite(length) || length <= 1e-9) return 0
+
+  const axis = new Vector3().subVectors(tail, head)
+  const axisLength = axis.length()
+  if (axisLength <= 1e-9) return 0
+  axis.divideScalar(axisLength)
+
+  // 选一个与轴不平行的参考向量，叉乘出横截面基（axis 已是单位向量，叉积自然是正交的）
+  const reference =
+    Math.abs(axis.y) < 0.9 ? scratchVectorB.set(0, 1, 0) : scratchVectorB.set(1, 0, 0)
+  const sideA = new Vector3().crossVectors(axis, reference).normalize()
+  const sideB = new Vector3().crossVectors(axis, sideA).normalize()
+
+  const waist = new Vector3().copy(head).addScaledVector(axis, axisLength * waistRatio)
+  const halfWidth = length * widthRatio
+  const corners = [
+    new Vector3().copy(waist).addScaledVector(sideA, halfWidth),
+    new Vector3().copy(waist).addScaledVector(sideB, halfWidth),
+    new Vector3().copy(waist).addScaledVector(sideA, -halfWidth),
+    new Vector3().copy(waist).addScaledVector(sideB, -halfWidth),
+  ]
+
+  const pushSegment = (from, to) => {
+    out.push(from.x, from.y, from.z, to.x, to.y, to.z)
+  }
+
+  // head 到腰部四角
+  for (const corner of corners) pushSegment(head, corner)
+  // 腰部四角到 tail
+  for (const corner of corners) pushSegment(corner, tail)
+  // 腰部方框
+  for (let index = 0; index < corners.length; index += 1) {
+    pushSegment(corners[index], corners[(index + 1) % corners.length])
+  }
+
+  return out.length
+}
+
+/**
  * 骨架叠加层。
  *
  * 顶点位置直接写成**世界坐标**，因此这个对象只挂在 scene 上、不参与模型根的变换；
@@ -165,21 +306,29 @@ export class BoneOverlay {
     this.modelRoot = null
     /** 当前模型的总骨骼数（供 UI/排障读取） */
     this.boneCount = 0
-    /** 上一帧真正画出的线段/关节数 */
-    this.drawn = { segments: 0, joints: 0 }
+    /** 上一次真正画出的骨骼数与线段数 */
+    this.drawn = { bones: 0, segments: 0 }
 
     this.group = new Group()
     this.group.name = 'mv-skeleton'
     this.group.visible = false
     scene.add(this.group)
 
+    /*
+     * 全部骨骼合成**一个** LineSegments：一次 draw call 画完整副骨架。
+     *
+     * 不用 Points 画关节球：目标观感是 Blender 的八面体骨骼，那种表现是纯线条、
+     * 没有关节球。去掉之后线条本身就成了唯一的信息载体，也更接近参考图。
+     *
+     * depthTest:false 是刻意的：骨骼是"结构信息"而不是几何体，被网格包住时也必须看得见
+     * （参考图里骨骼线正是盖在模型之上的）。
+     */
     this.lineGeometry = new BufferGeometry()
     this.lineGeometry.setAttribute('position', new Float32BufferAttribute(new Float32Array(0), 3))
     this.lines = new LineSegments(
       this.lineGeometry,
       new LineBasicMaterial({
         color: SKELETON_LINE_COLOR,
-        // 与光源示意一致：骨骼是"结构信息"不是几何体，被网格包住时也必须看得见
         depthTest: false,
         depthWrite: false,
         toneMapped: false,
@@ -191,26 +340,6 @@ export class BoneOverlay {
     this.lines.renderOrder = 4
     this.lines.frustumCulled = false
     this.group.add(this.lines)
-
-    this.jointGeometry = new BufferGeometry()
-    this.jointGeometry.setAttribute('position', new Float32BufferAttribute(new Float32Array(0), 3))
-    this.joints = new Points(
-      this.jointGeometry,
-      new PointsMaterial({
-        color: SKELETON_JOINT_COLOR,
-        size: SKELETON_JOINT_SIZE,
-        // 屏幕像素恒定：模型是毫米还是米，关节都一样大
-        sizeAttenuation: false,
-        depthTest: false,
-        depthWrite: false,
-        toneMapped: false,
-        transparent: true,
-      }),
-    )
-    this.joints.name = 'mv-skeleton-joints'
-    this.joints.renderOrder = 5
-    this.joints.frustumCulled = false
-    this.group.add(this.joints)
   }
 
   /** 意图可见性（真正是否出画还要看有没有挂模型） */
@@ -222,8 +351,7 @@ export class BoneOverlay {
     } else {
       // 关掉时清空绘制范围：`drawn` 表示"真正画出来多少"，隐藏期间应当是 0
       this.lineGeometry.setDrawRange(0, 0)
-      this.jointGeometry.setDrawRange(0, 0)
-      this.drawn = { segments: 0, joints: 0 }
+      this.drawn = { bones: 0, segments: 0 }
     }
   }
 
@@ -248,22 +376,20 @@ export class BoneOverlay {
   detach() {
     this.modelRoot = null
     this.boneCount = 0
-    this.drawn = { segments: 0, joints: 0 }
+    this.drawn = { bones: 0, segments: 0 }
     this.lineGeometry.setDrawRange(0, 0)
-    this.jointGeometry.setDrawRange(0, 0)
     this.syncGroupVisible()
   }
 
   /**
    * 按容量分配顶点缓冲。
-   * 每条线段 2 个顶点、每根骨骼 1 个关节，一次分配按骨骼数算上限，
+   *
+   * 每根骨骼占 `BONE_EDGE_COUNT` 条线段。一次按骨骼数算上限分配，
    * 之后靠 drawRange 控制实际画多少 —— 逐帧重建 attribute 正是这类叠加层最容易踩的性能坑。
    */
   ensureCapacity(boneCount) {
-    const lineCapacity = Math.max(boneCount, 0) * 2
-    const jointCapacity = Math.max(boneCount, 0)
+    const lineCapacity = Math.max(boneCount, 0) * BONE_EDGE_COUNT * 2
     const lineAttr = this.lineGeometry.getAttribute('position')
-    const jointAttr = this.jointGeometry.getAttribute('position')
 
     if (!lineAttr || lineAttr.count < lineCapacity) {
       this.lineGeometry.setAttribute(
@@ -271,65 +397,49 @@ export class BoneOverlay {
         new Float32BufferAttribute(new Float32Array(Math.max(lineCapacity, 3) * 3), 3),
       )
     }
-    if (!jointAttr || jointAttr.count < jointCapacity) {
-      this.jointGeometry.setAttribute(
-        'position',
-        new Float32BufferAttribute(new Float32Array(Math.max(jointCapacity, 3) * 3), 3),
-      )
-    }
   }
 
   /**
-   * 重算线段与关节顶点（幂等，可重复调用；未显示或无模型时直接返回）。
-   * @returns {{segments: number, joints: number}} 本次实际写入的线段/关节数
+   * 重算八面体骨骼的线段顶点（幂等，可重复调用；未显示或无模型时直接返回）。
+   * @returns {{bones: number, segments: number}} 本次画出的骨骼数与线段数
    */
   update() {
     if (!this.modelRoot || !this.visible) {
       this.lineGeometry.setDrawRange(0, 0)
-      this.jointGeometry.setDrawRange(0, 0)
-      this.drawn = { segments: 0, joints: 0 }
+      this.drawn = { bones: 0, segments: 0 }
       return this.drawn
     }
 
     const bones = collectVisibleBones(this.modelRoot)
     this.ensureCapacity(bones.length)
 
-    const lineAttr = this.lineGeometry.getAttribute('position')
-    const jointAttr = this.jointGeometry.getAttribute('position')
-    let lineVertex = 0
-    let jointIndex = 0
+    /*
+     * 兜底长度按骨架整体尺度取：单根骨骼 / 无子骨骼的链末端推不出朝向时，
+     * 用一个与模型大小相称的长度，而不是写死 1 米（毫米单位的模型会变成一根看不见的线）。
+     */
+    const box = computeBoneBox(this.modelRoot)
+    const extent = box ? Math.max(box.getSize(new Vector3()).length(), 1e-6) : 1
+    const fallbackLength = extent * BONE_FALLBACK_LENGTH_RATIO
 
-    for (const bone of bones) {
-      bone.updateWorldMatrix(true, false)
-      /*
-       * 先把自身坐标读成**数字**再写：`scratchVector` 是模块级复用的临时向量，
-       * 下面取父骨骼坐标时它会再被写一次。若这里保留的是它的引用，
-       * 线段的第二个端点就会变成父骨骼坐标 —— 两端点重合、线段长度为 0，
-       * 结果是"只有关节点、没有连线"（这个 bug 真实发生过）。
-       */
-      scratchVector.setFromMatrixPosition(bone.matrixWorld)
-      const boneX = scratchVector.x
-      const boneY = scratchVector.y
-      const boneZ = scratchVector.z
-      jointAttr.setXYZ(jointIndex, boneX, boneY, boneZ)
-      jointIndex += 1
-
-      // 只有"父级也是骨骼"才连线；根骨骼没有父骨骼，靠上面的关节标记保证可见
-      const parent = bone.parent
-      if (!parent?.isBone || parent.visible === false) continue
-      parent.updateWorldMatrix(true, false)
-      scratchVector.setFromMatrixPosition(parent.matrixWorld)
-      lineAttr.setXYZ(lineVertex, scratchVector.x, scratchVector.y, scratchVector.z)
-      lineAttr.setXYZ(lineVertex + 1, boneX, boneY, boneZ)
-      lineVertex += 2
+    const segments = computeBoneSegments(bones, { fallbackLength })
+    const coordinates = []
+    for (const segment of segments) {
+      pushOctahedralBone(segment, {}, coordinates)
     }
 
-    lineAttr.needsUpdate = true
-    jointAttr.needsUpdate = true
-    this.lineGeometry.setDrawRange(0, lineVertex)
-    this.jointGeometry.setDrawRange(0, jointIndex)
-    // 线段数按顶点数换算，读起来更直观
-    this.drawn = { segments: lineVertex / 2, joints: jointIndex }
+    const attr = this.lineGeometry.getAttribute('position')
+    const count = Math.min(coordinates.length / 3, attr.count)
+    for (let index = 0; index < count; index += 1) {
+      attr.setXYZ(
+        index,
+        coordinates[index * 3],
+        coordinates[index * 3 + 1],
+        coordinates[index * 3 + 2],
+      )
+    }
+    attr.needsUpdate = true
+    this.lineGeometry.setDrawRange(0, count)
+    this.drawn = { bones: segments.length, segments: Math.floor(count / 2) }
     return this.drawn
   }
 
@@ -341,11 +451,8 @@ export class BoneOverlay {
   dispose() {
     this.detach()
     this.lines.removeFromParent()
-    this.joints.removeFromParent()
     this.lineGeometry.dispose()
     this.lines.material.dispose()
-    this.jointGeometry.dispose()
-    this.joints.material.dispose()
     this.group.removeFromParent()
     this.scene = null
   }
