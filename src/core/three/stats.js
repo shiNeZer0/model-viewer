@@ -19,6 +19,8 @@ export function emptyStats() {
     textureCount: 0,
     animationCount: 0,
     hasSkin: false,
+    /** 骨骼数：只含骨骼、没有网格的文件靠它让"看起来没内容"变得可解释 */
+    boneCount: 0,
   }
 }
 
@@ -47,6 +49,7 @@ export function collectModelStats(root, { animationCount = 0 } = {}) {
     else if (node.isLine || node.isLineSegments) stats.lineCount += 1
 
     if (node.isSkinnedMesh) stats.hasSkin = true
+    if (node.isBone) stats.boneCount += 1
 
     const geometry = node.geometry
     const position = geometry?.attributes?.position

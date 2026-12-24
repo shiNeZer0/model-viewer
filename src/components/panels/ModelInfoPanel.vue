@@ -20,6 +20,7 @@
         {{ stats.pointCount }} / {{ stats.lineCount }}
       </el-descriptions-item>
       <el-descriptions-item label="骨骼蒙皮">{{ stats.hasSkin ? '有' : '无' }}</el-descriptions-item>
+      <el-descriptions-item label="骨骼数">{{ stats.boneCount }}</el-descriptions-item>
     </el-descriptions>
 
     <el-alert
@@ -81,6 +82,17 @@
           @update:model-value="display.update('showBoundingBox', $event)"
         />
         <span class="info-panel__hint">在视图里显示包围盒与长宽高标注（快捷键 B）</span>
+      </el-form-item>
+
+      <el-form-item label="骨架显示">
+        <el-switch
+          :model-value="display.showBones"
+          :disabled="!stats.boneCount"
+          @update:model-value="display.update('showBones', $event)"
+        />
+        <span class="info-panel__hint">
+          把骨骼画成连线与关节标记；只有骨骼没有网格的模型会自动打开
+        </span>
       </el-form-item>
 
       <el-form-item label="模型单位">

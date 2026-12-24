@@ -1,4 +1,12 @@
-import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Points, PointsMaterial } from 'three'
+import {
+  Bone,
+  BoxGeometry,
+  Group,
+  Mesh,
+  MeshStandardMaterial,
+  Points,
+  PointsMaterial,
+} from 'three'
 import { describe, expect, it } from 'vitest'
 
 import { buildHierarchy, describeNodeType, flattenHierarchy } from './hierarchy.js'
@@ -105,5 +113,35 @@ describe('buildHierarchy', () => {
     expect(buildHierarchy(null)).toMatchObject({ nodes: [], count: 0, truncated: false })
     expect(buildHierarchy(null).nodeById.size).toBe(0)
     expect(flattenHierarchy(null)).toEqual([])
+  })
+
+  it('骨骼被识别为「骨骼」而不是「对象」', () => {
+    const root = new Group()
+    const bone = new Bone()
+    bone.name = 'hip'
+    root.add(bone)
+
+    const flat = flattenHierarchy(buildHierarchy(root).nodes)
+    const node = flat.find((entry) => entry.label === 'hip')
+    expect(node.type).toBe('骨骼')
+    expect(node.isBone).toBe(true)
+    expect(node.isMesh).toBe(false)
+  })
+
+  it('纯骨骼模型：叶子骨骼不会被 skipEmpty 剪掉（否则层级树是一片空）', () => {
+    const root = new Group()
+    root.name = 'Skeleton'
+    const hip = new Bone()
+    hip.name = 'hip'
+    const chest = new Bone()
+    chest.name = 'chest'
+    hip.add(chest)
+    root.add(hip)
+
+    const { nodes, count } = buildHierarchy(root)
+    const flat = flattenHierarchy(nodes)
+    // 空壳 Group 照旧被跳过，但两根骨骼必须保留
+    expect(flat.map((entry) => entry.label)).toEqual(['Skeleton', 'hip', 'chest'])
+    expect(count).toBe(3)
   })
 })

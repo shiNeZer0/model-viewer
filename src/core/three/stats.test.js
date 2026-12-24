@@ -94,4 +94,18 @@ describe('collectModelStats', () => {
     expect(stats.meshCount).toBe(1)
     expect(stats.vertexCount).toBe(0)
   })
+
+  it('骨骼数单独统计（纯骨骼模型靠它解释"为什么没有网格"）', () => {
+    const root = fakeTree([{ isBone: true }, { isBone: true }, fakeMesh()])
+    const stats = collectModelStats(root)
+    expect(stats.boneCount).toBe(2)
+    // 骨骼不是网格，不能抬高 meshCount（否则"网格 2"会误导排查）
+    expect(stats.meshCount).toBe(1)
+    expect(stats.vertexCount).toBe(3)
+  })
+
+  it('没有骨骼时 boneCount 为 0（空统计里已带该字段）', () => {
+    expect(emptyStats().boneCount).toBe(0)
+    expect(collectModelStats(fakeTree([fakeMesh()])).boneCount).toBe(0)
+  })
 })

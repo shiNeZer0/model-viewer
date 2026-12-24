@@ -147,13 +147,36 @@ export function useModelOpen(engineRef) {
       if (token.cancelled) return true
 
       // 上屏（引擎内部会释放上一个模型的 GPU 资源）+ 统计
-      const { disposal, shadeWarnings } = engine.setModel(result.root, {
+      const { disposal, shadeWarnings, bones } = engine.setModel(result.root, {
         fit: true,
         // 动画片段交给引擎建 AnimationMixer（有动画才会创建控制器）
         animations: result.animations,
         // 轴向修正需要知道格式（3MF 自动按 Z-up 处理）
         formatId: source.loadFormatId,
       })
+      /*
+       * 纯骨骼 / 全空模型的解释性提示。
+       *
+       * 这两类文件原本的表现都是「打开一片空白」，用户无法判断是文件坏了还是软件不支持。
+       * 引擎已经自动把骨架画出来（boneOnly），这里把原因与可做的动作说清楚。
+       */
+      if (bones?.boneOnly) {
+        model.addWarning(
+          `该文件不含任何网格，只有 ${bones.boneCount} 根骨骼：已自动显示骨架（可在「显示」页关闭）。` +
+            '如果是导出时漏带了网格，请回到建模软件重新导出。',
+        )
+      } else if (bones?.empty && !result.animations.length) {
+        model.addWarning('该文件里没有可显示的几何体，也没有骨骼或动画数据。')
+      }
+      /*
+       * 引擎可能**自行打开**了骨架显示（纯骨骼模型必须如此，否则画面空白）。
+       * 那是引擎侧的权威状态，必须回写到 store，否则面板开关显示"关"、画面里却有骨架，
+       * 用户点一下会变成"关→关"的无效操作。用 persist:false：这是本次加载派生的状态，
+       * 不该覆盖用户平时对「骨架显示」的偏好。
+       */
+      if (bones?.boneOnly && bones.shown && !display.showBones) {
+        await display.update('showBones', true, { persist: false })
+      }
       const stats = collectModelStats(result.root, { animationCount: result.animations.length })
       model.setReady({ root: result.root, stats })
       // 入场动画在"上屏 + 状态就绪"之后才播：此时加载遮罩已开始移除，动画全程可见。

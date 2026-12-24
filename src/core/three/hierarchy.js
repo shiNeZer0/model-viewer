@@ -13,6 +13,7 @@ import { triangleCountOf } from './shadeModes.js'
 export const MAX_HIERARCHY_NODES = 5000
 
 export const NODE_TYPE = {
+  bone: '骨骼',
   skinnedMesh: '骨骼网格',
   mesh: '网格',
   points: '点云',
@@ -24,6 +25,8 @@ export const NODE_TYPE = {
 }
 
 export function describeNodeType(node) {
+  // 骨骼必须先判：three 的 Bone 也是 Object3D，落到最后会显示成「对象」
+  if (node?.isBone) return NODE_TYPE.bone
   if (node?.isSkinnedMesh) return NODE_TYPE.skinnedMesh
   if (node?.isMesh) return NODE_TYPE.mesh
   if (node?.isPoints) return NODE_TYPE.points
@@ -65,7 +68,11 @@ export function buildHierarchy(root, { skipEmpty = true, maxNodes = MAX_HIERARCH
     const geometry = node.geometry
     const type = describeNodeType(node)
     const isMeshLike = Boolean(node.isMesh || node.isSkinnedMesh)
-    const isEmptyLeaf = !geometry && children.length === 0 && node !== root
+    /*
+     * 骨骼是**叶子但完全合法**：纯骨骼模型的层级树若把骨骼当"空节点"剪掉，
+     * 用户会看到一棵空树 —— 明明文件里有几十根骨骼。因此骨骼永远保留。
+     */
+    const isEmptyLeaf = !geometry && children.length === 0 && node !== root && !node.isBone
 
     if (skipEmpty && isEmptyLeaf) {
       count -= 1
@@ -78,6 +85,7 @@ export function buildHierarchy(root, { skipEmpty = true, maxNodes = MAX_HIERARCH
       label: node.name?.trim() || `${type} #${String(node.uuid).slice(0, 4)}`,
       type,
       isMesh: isMeshLike,
+      isBone: Boolean(node.isBone),
       hasGeometry: Boolean(geometry),
       visible: node.visible !== false,
       // 只有网格类才有三角面：点云/线即使带几何体也不计面数（与 stats.js 口径一致）
