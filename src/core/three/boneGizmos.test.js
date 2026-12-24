@@ -1,4 +1,14 @@
-import { Bone, BoxGeometry, Box3, Group, Mesh, MeshStandardMaterial, Scene, Vector3 } from 'three'
+import {
+  Bone,
+  Box3,
+  BoxGeometry,
+  Group,
+  Mesh,
+  MeshStandardMaterial,
+  Object3D,
+  Scene,
+  Vector3,
+} from 'three'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -184,22 +194,30 @@ describe('computeBoneSegments（推导 head/tail）', () => {
     expect(bones).toHaveLength(3)
   })
 
-  it('多个子骨骼时 tail 取子骨骼位置的均值', () => {
+  /*
+   * 早期实现用"子骨骼位置均值"当 tail，实测在真实绑定骨架上不合格：
+   * 骨盆这类分叉节点的均值会落在各子骨骼中间，长度被压得很短甚至趋近 0，
+   * 看起来像骨骼缩成一团。现在改成取**方向最接近均值方向的那个真实子骨骼**，
+   * 长度与朝向都稳定，且 tail 落在真实骨骼位置上（首尾相连）。
+   */
+  it('多个子骨骼时 tail 落在最接近平均方向的那个子骨骼上（不是算术均值）', () => {
     const root = new Group()
     const parent = new Bone()
     parent.position.set(0, 0, 0)
     const childA = new Bone()
     childA.position.set(1, 0, 0)
     const childB = new Bone()
-    childB.position.set(-1, 2, 0)
+    childB.position.set(0.2, 2, 0)
     parent.add(childA, childB)
     root.add(parent)
     root.updateWorldMatrix(true, true)
 
     const segment = computeBoneSegments(collectBones(root)).find((item) => item.bone === parent)
-    // (1,0,0) 与 (-1,2,0) 的均值是 (0,1,0)
-    expect(segment.tail.x).toBeCloseTo(0, 6)
-    expect(segment.tail.y).toBeCloseTo(1, 6)
+    // 均值方向约 (0.49, 0.87)；childB (0.2,2) 与它更一致，故 tail 落在 childB
+    expect(segment.tail.x).toBeCloseTo(0.2, 6)
+    expect(segment.tail.y).toBeCloseTo(2, 6)
+    // 长度必须是真实骨骼间距，而不是趋于 0 的一小段
+    expect(segment.length).toBeCloseTo(Math.hypot(0.2, 2), 6)
   })
 
   it('叶子骨骼沿自身相对父骨骼的方向等长延长', () => {
@@ -247,6 +265,84 @@ describe('computeBoneSegments（推导 head/tail）', () => {
   it('空输入返回空数组，不抛错', () => {
     expect(computeBoneSegments([])).toEqual([])
     expect(computeBoneSegments(null)).toEqual([])
+  })
+
+  /*
+   * 回归：整副骨架断成一节节等长、同向、彼此断开的小菱形。
+   *
+   * 真实事故：同一个模型在 Godot 里骨架首尾相连，在本软件里却断成小截。
+   * 起因是骨骼之间夹着非骨骼节点（导出器写的 `new_00` 之类），而实现只认
+   * `bone.parent.isBone`，于是每根骨骼都找不到父子、全部走 +Y 兜底。
+   */
+  it('骨骼中间夹着非骨骼节点时，仍能正确连成链（穿透查找）', () => {
+    const root = new Group()
+    const wrap = (parent, name, position) => {
+      const wrapper = new Object3D() // 导出器常见：Bone 外面套一层普通节点
+      const bone = new Bone()
+      bone.name = name
+      bone.position.set(...position)
+      wrapper.add(bone)
+      parent.add(wrapper)
+      return bone
+    }
+
+    const hips = wrap(root, 'hips', [0, 0, 0])
+    const spine = wrap(hips, 'spine', [0, 1, 0])
+    const chest = wrap(spine, 'chest', [0, 1, 0])
+    const arm = wrap(chest, 'arm', [1, 0, 0])
+    wrap(arm, 'forearm', [1, 0, 0])
+    root.updateWorldMatrix(true, true)
+
+    const segments = computeBoneSegments(collectBones(root))
+    // 一根都不该落到兜底（hasChain=false 即孤立）
+    expect(segments.filter((item) => !item.hasChain)).toEqual([])
+
+    const byName = new Map(segments.map((item) => [item.bone.name, item]))
+    // 每根骨骼的 tail 必须正好落在子骨骼的 head 上（首尾相连）
+    expect(byName.get('hips').tail.toArray()).toEqual([0, 1, 0])
+    expect(byName.get('spine').tail.toArray()).toEqual([0, 2, 0])
+    expect(byName.get('chest').tail.toArray()).toEqual([1, 2, 0])
+    expect(byName.get('arm').tail.toArray()).toEqual([2, 2, 0])
+  })
+
+  it('根骨骼即使 chainDepth=0 也不被当成孤立骨骼（否则正确 tail 会被重心方向覆盖）', () => {
+    const root = new Group()
+    const a = new Bone()
+    a.name = 'a'
+    const b = new Bone()
+    b.name = 'b'
+    b.position.set(0, 1, 0)
+    a.add(b)
+    root.add(a)
+    root.updateWorldMatrix(true, true)
+
+    const segment = computeBoneSegments(collectBones(root)).find((item) => item.bone === a)
+    expect(segment.chainDepth).toBe(0) // 根骨骼本来就没有父级
+    expect(segment.hasChain).toBe(true) // 但它有子级，是有连接的一环
+    expect(segment.tail.toArray()).toEqual([0, 1, 0]) // 不能被"从重心向外"改写
+  })
+
+  it('扁平骨架（所有骨骼同一父级）也能推断出连接关系，不再全部兜底', () => {
+    const root = new Group()
+    // 一条竖直链 + 一个横向分支，按竖直方向排布
+    const points = [
+      [0, 0, 0],
+      [0, 1, 0],
+      [0, 2, 0],
+      [0.5, 2.2, 0],
+    ]
+    const names = ['a', 'b', 'c', 'd']
+    points.forEach((position, index) => {
+      const bone = new Bone()
+      bone.name = names[index]
+      bone.position.set(...position)
+      root.add(bone)
+    })
+    root.updateWorldMatrix(true, true)
+
+    const segments = computeBoneSegments(collectBones(root))
+    // 至少不该出现"除根之外全部孤立"的退化
+    expect(segments.filter((item) => item.hasChain).length).toBeGreaterThanOrEqual(3)
   })
 })
 

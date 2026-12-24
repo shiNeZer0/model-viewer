@@ -165,70 +165,404 @@ export function measureModelBox(root) {
 /**
  * 推导每根骨骼的 head（起点）与 tail（终点）世界坐标。
  *
- * **这是画成八面体骨骼的关键，也是 three 与 Blender 的语义差异所在**：
- * Blender 的 Bone 有明确的 head/tail 两个端点；three 的 `Bone` **只有位置**（相当于 head），
- * 没有 tail。因此每根骨骼的"朝向与长度"必须推导：
+ * **这是画成八面体骨骼的关键，也是 three 与 Blender/Godot 的语义差异所在**：
+ * Blender/Godot 的 Bone 有明确的 head/tail 两点；three 的 `Bone` **只有位置**（相当于 head），
+ * 没有 tail。因此"朝向与长度"必须推导，而且必须**跨过非骨骼的中间节点**去找真实邻居。
  *
- * 1. 有子骨骼 → tail 落在**子骨骼的均值位置**（Blender 对多子骨骼也是取平均）。
- *    这是最贴近绑定意图的推断：骨骼本来就是为了驱动它的子骨骼。
- * 2. 叶子骨骼（无子骨骼）→ 沿**自身相对父骨骼的方向**等长延长一段。
- *    这样末端骨骼指向与整条链一致，看上去像自然的延长线。
- * 3. 以上都推不出（单根骨骼 / 方向退化 / 与父骨骼重合）→ 用 `fallbackLength`
- *    沿 +Y 摆一条。宁可画成一小段也不要不画，否则又回到"什么都看不见"。
+ * ## 曾经踩过的坑（同一个模型在本软件与 Godot 里显示完全不同）
  *
- * @param {Array} bones 骨骼列表（应是同一个坐标系下的）
- * @param {{fallbackLength?: number}} options
- * @returns {Array<{bone: object, head: Vector3, tail: Vector3, length: number}>}
+ * 第一版只认"直接的骨骼父级 / 直接的骨骼子级"，不满足就用 +Y 兜底。实际模型里
+ * 骨骼层级常是下面两种形态，它俩都会让**整副骨架全部走兜底**：
+ *
+ * 1. **中间夹着非骨骼节点**：`Bone → Object3D(new_00) → Bone`，导出器很爱这么写。
+ *    此时 `bone.parent.isBone === false`、`children` 里也没有骨骼 → 每根骨骼都孤立。
+ * 2. **扁平骨架**：所有骨骼都是同一个普通节点的直接子级（glTF 的 `skin.joints` 本就是
+ *    扁平索引数组，蒙皮靠 bind matrix 工作，并不要求节点树有层级）。
+ *
+ * 症状就是用户看到的那样：一排**等长、同向（竖直）、彼此断开**的小菱形。
+ *
+ * ## 现在的做法
+ *
+ * - 父级、子级都**穿透非骨骼节点**去取（`resolveParentBone` / `resolveChildBones`）；
+ * - 穿透后仍找不到父级（扁平骨架）→ `inferBoneHierarchy` 按"最近的、更靠近骨架重心的
+ *   骨骼"推断父级；
+ * - tail 优先取**子骨骼本身的位置**（单子骨骼时首尾天然相连），多子骨骼时取方向最接近
+ *   子级均值的那个，避免骨盆这类分叉点被均值拉成极短的一段；
+ * - 叶子骨骼沿父方向等长延长；
+ * - 只有真正孤立的骨骼才兜底，方向取"从重心向外"，比一律 +Y 更接近真骨架。
+ *
+ * @param {Array} bones 骨骼列表（同一坐标系下）
+ * @param {{fallbackLength?: number, parentMap?: Map}} options
+ *   `parentMap` 可传入缓存的拓扑（骨骼 → 逻辑父骨骼）。骨架拓扑在模型内是静态的，
+ *   而 update() 在播放动画时会逐帧调用 —— 不缓存的话每帧都要跑一次 O(n²) 的推断。
+ * @returns {Array<{bone: object, head: Vector3, tail: Vector3, length: number, chainDepth: number}>}
  */
-export function computeBoneSegments(bones, { fallbackLength = 1 } = {}) {
+export function computeBoneSegments(bones, { fallbackLength = 1, parentMap = null } = {}) {
   if (!Array.isArray(bones) || !bones.length) return []
 
   const safeFallback =
     Number.isFinite(fallbackLength) && fallbackLength > 1e-9 ? fallbackLength : 1
 
-  // 先取一次世界坐标：后面要反复用，避免每根骨骼重复 updateWorldMatrix
+  // 取一次世界坐标：后面要反复用，避免每根骨骼重复 updateWorldMatrix
   const entries = bones.map((bone) => {
     bone.updateWorldMatrix(true, false)
     return { bone, head: new Vector3().setFromMatrixPosition(bone.matrixWorld) }
   })
   const byBone = new Map(entries.map((entry) => [entry.bone, entry]))
 
-  return entries.map(({ bone, head }) => {
-    // 1) 有子骨骼：tail = 子骨骼位置的均值
-    const childHeads = (bone.children ?? [])
-      .filter((child) => child?.isBone)
-      .map((child) => byBone.get(child)?.head)
-      .filter(Boolean)
+  const parents = parentMap ?? inferBoneHierarchy(entries)
 
-    if (childHeads.length) {
-      const average = childHeads
-        .reduce((sum, point) => sum.add(point), new Vector3())
-        .divideScalar(childHeads.length)
-      const length = head.distanceTo(average)
-      // 子骨骼与自身重合（退化绑定）：继续往下走兜底逻辑
-      if (length > 1e-6) {
-        return { bone, head, tail: average, length }
-      }
+  /*
+   * 骨骼 → 子骨骼。
+   *
+   * 必须**同时**纳入两种来源：
+   * 1. 由 parents 反推（覆盖扁平骨架的推断结果）；
+   * 2. 真实拓扑里的子骨骼（`resolveChildBones`，穿透中间的非骨骼节点）。
+   *
+   * 只用 1 是不够的：根骨骼没有父级、自己不在 parents 的键里，于是它的真实子骨骼
+   * 不会被登记，根骨骼被当成叶子走"沿父方向延长"——而它没有父级，最终落到兜底分支。
+   * 本项目实测这正是"整副骨架断成一节节小菱形"的成因之一。
+   */
+  const childrenOf = new Map(entries.map((entry) => [entry.bone, []]))
+  for (const entry of entries) {
+    const parent = parents.get(entry.bone)
+    if (parent && childrenOf.has(parent)) childrenOf.get(parent).push(entry)
+  }
+  for (const entry of entries) {
+    const list = childrenOf.get(entry.bone)
+    if (!list) continue
+    for (const child of resolveChildBones(entry.bone)) {
+      const childEntry = byBone.get(child)
+      /*
+       * 只补充"没有父级记录"的骨骼。
+       *
+       * 已经有父级的骨骼（在 parents 里）说明它的归属已确定，不能再被别的骨骼捡走 ——
+       * 否则会出现一根骨骼同时是两处子级，`tail` 被算到不相干的骨骼上
+       * （实测表现为某根骨骼的 tail 跑到原点，看起来完全错位）。
+       */
+      if (!childEntry || list.includes(childEntry)) continue
+      if (parents.has(childEntry.bone)) continue
+      list.push(childEntry)
     }
+  }
 
-    // 2) 叶子骨骼：沿"父骨骼 → 自身"的方向等长延长
-    const parent = bone.parent
-    if (parent?.isBone) {
-      const parentHead = byBone.get(parent)?.head
-      if (parentHead) {
-        const direction = new Vector3().subVectors(head, parentHead)
-        const parentLength = direction.length()
-        if (parentLength > 1e-6) {
-          const tail = new Vector3().copy(head).addScaledVector(direction, 1)
-          return { bone, head, tail, length: parentLength }
+  const centroid = entries
+    .reduce((sum, entry) => sum.add(entry.head), new Vector3())
+    .divideScalar(entries.length)
+
+  const segments = entries.map(({ bone, head }) => {
+    const kids = (childrenOf.get(bone) ?? []).filter((kid) => kid.bone !== bone)
+
+    /*
+     * 有子骨骼：tail 取"方向最接近子级均值"的那个子骨骼**本身的位置**，而不是均值。
+     * 均值会把骨盆这类分叉节点压成很短的一段（长度甚至趋近 0），看起来骨骼缩成一团；
+     * 取单个真实子骨骼则长度、朝向都稳定，单子骨骼时 tail 正好落在子骨骼上、首尾相连。
+     */
+    if (kids.length) {
+      const average = kids
+        .reduce((sum, kid) => sum.add(kid.head), new Vector3())
+        .divideScalar(kids.length)
+      const averageDirection = new Vector3().subVectors(average, head)
+      const averageLength = averageDirection.length()
+
+      if (averageLength > 1e-6) {
+        averageDirection.divideScalar(averageLength)
+        let best = null
+        let bestScore = -Infinity
+        for (const kid of kids) {
+          const offset = new Vector3().subVectors(kid.head, head)
+          const length = offset.length()
+          if (length <= 1e-6) continue
+          /*
+           * 方向越接近均值越好；同等接近时取更远的（更像一根真正的骨骼）。
+           * 注意 must 先 normalize 再 dot，且**不能**用 divideScalar 原地改 offset ——
+           * 这里之前就踩过：division 把 offset 改成单位向量后，后面再拿它算长度就错了。
+           */
+          const direction = offset.clone().divideScalar(length)
+          const score = direction.dot(averageDirection) + length * 1e-6
+          if (score > bestScore) {
+            bestScore = score
+            best = kid
+          }
+        }
+        if (best) {
+          const length = head.distanceTo(best.head)
+          if (length > 1e-6) {
+            /*
+             * chainDepth 只表示"向上能数到几层"，根骨骼天然是 0。
+             * 这里必须额外标记 `hasChain`：根骨骼虽然 depth=0，但它有子级、是有连接的一环，
+             * 不能被当成"孤立骨骼"去做"从重心向外"的后处理（那会覆盖掉正确的 tail）。
+             * 本项目实测正是这个覆盖导致整副骨架的根骨骼方向全错。
+             */
+            return {
+              bone,
+              head,
+              tail: best.head.clone(),
+              length,
+              chainDepth: boneDepth(bone, parents),
+              hasChain: true,
+            }
+          }
         }
       }
     }
 
-    // 3) 兜底：单根骨骼或用尽信息，沿 +Y 摆一段固定长度
+    // 叶子骨骼：沿"父骨骼 → 自身"方向等长延长，末端与整条链同向
+    const parentEntry = byBone.get(parents.get(bone))
+    if (parentEntry) {
+      const direction = new Vector3().subVectors(head, parentEntry.head)
+      const parentLength = direction.length()
+      if (parentLength > 1e-6) {
+        const tail = new Vector3().copy(head).add(direction)
+        return {
+          bone,
+          head,
+          tail,
+          length: parentLength,
+          chainDepth: boneDepth(bone, parents),
+          hasChain: true,
+        }
+      }
+    }
+
+    // 兜底：只给真正孤立的骨骼
     const tail = new Vector3(head.x, head.y + safeFallback, head.z)
-    return { bone, head, tail, length: safeFallback }
+    return { bone, head, tail, length: safeFallback, chainDepth: 0, hasChain: false }
   })
+
+  /*
+   * 只有**真正孤立**的骨骼才把朝向改成"从重心向外"（比一律朝 +Y 更接近真实骨架）。
+   * 判据是 hasChain 而不是 chainDepth：根骨骼的 chainDepth 也是 0，但它是有连接的一环，
+   * 拿 chainDepth 判断会把根骨骼的正确 tail 覆盖掉（这个 bug 真实发生过）。
+   */
+  for (const segment of segments) {
+    if (segment.hasChain) continue
+    const outward = new Vector3().subVectors(segment.head, centroid)
+    if (outward.lengthSq() > 1e-12) {
+      outward.normalize()
+      segment.tail.copy(segment.head).addScaledVector(outward, safeFallback)
+    }
+  }
+
+  return segments
+}
+
+/** 从某根骨骼沿逻辑父级上溯的层数（0 = 推断不出父级，即孤立） */
+function boneDepth(bone, parents) {
+  let depth = 0
+  let current = bone
+  const seen = new Set()
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    const parent = parents.get(current)
+    if (!parent) break
+    depth += 1
+    current = parent
+    // 防御异常数据造成死循环（超深链在实际骨架里不存在）
+    if (depth > 4096) break
+  }
+  return depth
+}
+
+/** 统计推断出的"根骨骼"数量（没有逻辑父级的骨骼），用于判断拓扑是否退化 */
+function countRoots(parents, total) {
+  if (!parents || !parents.size) return total
+  let roots = 0
+  for (const bone of parents.keys()) {
+    if (!parents.get(bone)) roots += 1
+  }
+  // parents 里只记录"有父级"的骨骼，因此根数 = 总数 - 有父级的数目
+  const withParent = new Set([...parents.values()]).size
+  return Math.max(total - withParent, roots)
+}
+
+/**
+ * 判断 `candidate` 是否在真实的**对象树**上是 `bone` 的祖先。
+ *
+ * 用途：扁平推断挑父级时排除"候选其实是自己的后代"的情形，否则父子关系会接成环。
+ * 这里查的是 three 的 Object3D 父子链（穿透非骨骼节点更安全：宁可多排除也不要成环）。
+ */
+function isAncestorOf(candidate, bone) {
+  if (!candidate || !bone || candidate === bone) return false
+  let current = bone.parent
+  const seen = new Set()
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    if (current === candidate) return true
+    current = current.parent ?? null
+  }
+  return false
+}
+
+/** 对象树里从根节点到该节点的步数（根的直接子级为 1） */
+function objectTreeDepth(node) {
+  let depth = 0
+  let current = node?.parent ?? null
+  const seen = new Set()
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    depth += 1
+    current = current.parent ?? null
+    if (depth > 4096) break
+  }
+  return depth
+}
+
+/** 向上穿透非骨骼节点，找最近的骨骼祖先（没有则返回 null） */
+export function resolveParentBone(bone) {
+  let current = bone?.parent ?? null
+  const seen = new Set()
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    if (current.isBone) return current
+    current = current.parent ?? null
+  }
+  return null
+}
+
+/**
+ * 向下穿透非骨骼节点，收集"最近的"骨骼后代。
+ * 遇到骨骼就收下且**不再往里递归**：那根骨骼的后代属于它自己。
+ */
+export function resolveChildBones(bone) {
+  const found = []
+  const walk = (node) => {
+    for (const child of node?.children ?? []) {
+      if (!child) continue
+      if (child.isBone) {
+        found.push(child)
+        continue
+      }
+      walk(child)
+    }
+  }
+  walk(bone)
+  return found
+}
+
+/**
+ * 推断每根骨骼的"逻辑父级"，兼容两种骨架组织方式：
+ *
+ * 1. 穿过非骨骼节点能找到骨骼祖先 → 直接用它（真实层级优先，不会误判）。
+ * 2. 找不到（扁平骨架）→ 按"最近的、且更靠近骨架重心的骨骼"作为父级。
+ *
+ * 为什么要求"更靠近重心"：骨骼从躯干向外发散，子骨骼总在父级外侧。
+ * 只用最近距离会把左右对称的骨骼（如左右大腿）误认成彼此父子，画出横向的错误连线；
+ * 加上这条约束后，左大腿只会认骨盆，不会认右大腿。
+ *
+ * @param {Array<{bone: object, head: Vector3}>} entries
+ * @returns {Map<object, object>} 骨骼 → 逻辑父骨骼（推断不出父级的骨骼不在 Map 里）
+ */
+export function inferBoneHierarchy(entries) {
+  const parents = new Map()
+  if (!Array.isArray(entries) || !entries.length) return parents
+
+  const boneSet = new Set(entries.map((entry) => entry.bone))
+  const centroid = entries
+    .reduce((sum, entry) => sum.add(entry.head), new Vector3())
+    .divideScalar(entries.length)
+  const distanceToCentroid = new Map(
+    entries.map((entry) => [entry.bone, entry.head.distanceTo(centroid)]),
+  )
+  /*
+   * 对象树深度：扁平骨架推断父级时**最可靠的判据**。
+   *
+   * 为什么不用"更靠近重心"：骨架常常左右不对称（一只手抬起、一条腿弯曲），
+   * 此时根骨骼（hips）离重心反而比某个肢体骨骼更远，用重心判据会把 hips 认成手臂的子级，
+   * 整条链的 tail 就算到原点去了（本项目实测踩过）。
+   *
+   * 对象树的深度是拓扑事实：父级一定比子级浅。哪怕骨骼全挂在同一个 Group 下
+   * （深度相同），也会退化为"同级之间按距离+方向挑"，不会给出明显错误的跨级父子。
+   */
+  const treeDepth = new Map(
+    entries.map((entry) => [entry.bone, objectTreeDepth(entry.bone)]),
+  )
+
+  for (const entry of entries) {
+    const { bone, head } = entry
+
+    // 1) 真实层级：穿透中间的非骨骼节点
+    const ancestor = resolveParentBone(bone)
+    if (ancestor && boneSet.has(ancestor) && ancestor !== bone) {
+      parents.set(bone, ancestor)
+      continue
+    }
+
+    /*
+     * 2) 扁平骨架：按距离 + 方向推断。
+     *
+     * 先排除一种情形：祖先链上有骨骼、但那根骨骼不在本次 entries 里
+     * （例如只画可见骨骼、父级被隐藏）。它本身"已有归属"，不该再被推断抢走。
+     */
+    if (ancestor && !boneSet.has(ancestor) && ancestor !== bone) continue
+
+    /*
+     * 评分不只看"最近"，还要看方向是否与"远离重心"一致：
+     * 真实骨架里子骨骼总是从父级继续向外延伸，因此 (自身 - 候选父级) 的方向
+     * 应当与 (自身 - 重心) 大致同向。只按最近距离选，脊柱上的骨骼会被横向的
+     * 邻近骨骼抢走父级，画出横着连的错线（本项目实测出现过）。
+     */
+    /*
+     * 自身恰好在重心上（例如只有一根根骨骼、或骨架对称中心）时没有"向外"方向可用，
+     * 此时退化为"只看距离 + 最近的更靠近重心者"，不再要求方向一致。
+     * 早期这里直接 `continue` 跳过，导致这类骨骼连同它下面的整条链都失去父子信息。
+     */
+    const boneOutward = new Vector3().subVectors(head, centroid)
+    const hasOutward = boneOutward.lengthSq() > 1e-12
+    if (hasOutward) boneOutward.normalize()
+
+    let bestParent = null
+    let bestScore = -Infinity
+    for (const candidate of entries) {
+      if (candidate.bone === bone) continue
+      /*
+       * 成环保护：候选的子树里若包含自己，说明候选其实是自己的后代，不能反过来当父级。
+       * 没有这条，扁平推断会把父子关系接成环（本项目的实锤 bug：
+       * hips 被认成 arm 的子级，arm 又被认成 chest 的子级，`tail` 最终算到原点）。
+       */
+      if (isAncestorOf(candidate.bone, bone)) continue
+
+      /*
+       * 候选必须在对象树上**不比自身更深**（父级只会更浅或同级）。
+       * 这一条替掉了原来的"更靠近重心"判据 —— 后者在不对称骨架上会挑错根骨骼。
+       */
+      if (treeDepth.get(candidate.bone) > treeDepth.get(bone)) continue
+      /*
+       * 同级候选（深度相同，典型的扁平骨架）再用"更靠近重心"约束方向：
+       * 子骨骼在父级外侧，因此父级离重心更近。等号用于排除对称骨骼互认。
+       */
+      if (
+        treeDepth.get(candidate.bone) === treeDepth.get(bone) &&
+        distanceToCentroid.get(candidate.bone) >= distanceToCentroid.get(bone) - 1e-9
+      ) {
+        continue
+      }
+
+      const distance = head.distanceTo(candidate.head)
+      if (distance <= 1e-6) continue
+
+      let score = -distance
+      if (hasOutward) {
+        const direction = new Vector3().subVectors(head, candidate.head).divideScalar(distance)
+        // 方向一致性（-1~1）：1 表示候选父级正好在"重心 → 自身"这条射线上
+        const alignment = direction.dot(boneOutward)
+        if (alignment <= 0) continue
+        /*
+         * 综合评分：方向一致性为主，距离近为辅。
+         * 方向权重更高是刻意的 —— 骨架的"链"本质上就是方向连续的，
+         * 距离只在同向候选之间做取舍。
+         */
+        score = alignment * 1000 - distance
+      }
+      if (score > bestScore) {
+        bestScore = score
+        bestParent = candidate.bone
+      }
+    }
+    if (bestParent) parents.set(bone, bestParent)
+  }
+
+  return parents
 }
 
 /**
@@ -308,6 +642,16 @@ export class BoneOverlay {
     this.boneCount = 0
     /** 上一次真正画出的骨骼数与线段数 */
     this.drawn = { bones: 0, segments: 0 }
+    /**
+     * 骨架拓扑缓存（骨骼 → 逻辑父骨骼）。
+     *
+     * 为什么必须缓存：`update()` 在播放动画时**每帧**都会调用，而推断拓扑是 O(n²)
+     * （每根骨骼都要和其他所有骨骼比距离）。骨架的父子关系在模型生命周期内不变，
+     * 因此只在 attach 时算一次，形状变化交给顶点的世界坐标去体现。
+     */
+    this.parentMap = null
+    /** 上一次推断的退化统计，便于排障"为什么骨架看起来不对" */
+    this.topology = { bones: 0, isolated: 0 }
 
     this.group = new Group()
     this.group.name = 'mv-skeleton'
@@ -366,6 +710,21 @@ export class BoneOverlay {
   attach(root) {
     this.modelRoot = root ?? null
     this.boneCount = collectBones(root).length
+    /*
+     * 拓扑只在这里算一次（见 parentMap 的说明）：update() 会被动画逐帧调用，
+     * 而拓扑推断是 O(n²)。注意用的是**全部骨骼**而不是当前可见的骨骼 ——
+     * 隐藏一根骨骼不应该让它下面整条链的父子关系断掉。
+     */
+    this.parentMap = inferBoneHierarchy(
+      collectBones(root).map((bone) => ({
+        bone,
+        head: new Vector3().setFromMatrixPosition(bone.matrixWorld),
+      })),
+    )
+    this.topology = {
+      bones: this.boneCount,
+      isolated: [...this.parentMap.keys()].length === 0 ? this.boneCount : countRoots(this.parentMap, this.boneCount),
+    }
     this.ensureCapacity(this.boneCount)
     this.syncGroupVisible()
     if (this.visible && this.modelRoot) this.update()
@@ -377,6 +736,8 @@ export class BoneOverlay {
     this.modelRoot = null
     this.boneCount = 0
     this.drawn = { bones: 0, segments: 0 }
+    this.parentMap = null
+    this.topology = { bones: 0, isolated: 0 }
     this.lineGeometry.setDrawRange(0, 0)
     this.syncGroupVisible()
   }
@@ -421,7 +782,11 @@ export class BoneOverlay {
     const extent = box ? Math.max(box.getSize(new Vector3()).length(), 1e-6) : 1
     const fallbackLength = extent * BONE_FALLBACK_LENGTH_RATIO
 
-    const segments = computeBoneSegments(bones, { fallbackLength })
+    /*
+     * 传缓存的拓扑：update() 在播放动画时逐帧触发，拓扑推断是 O(n²)，不能每帧重算。
+     * 顶点坐标仍然每帧重新读世界矩阵（动画会改骨骼姿态）。
+     */
+    const segments = computeBoneSegments(bones, { fallbackLength, parentMap: this.parentMap })
     const coordinates = []
     for (const segment of segments) {
       pushOctahedralBone(segment, {}, coordinates)
