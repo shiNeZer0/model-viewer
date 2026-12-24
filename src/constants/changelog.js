@@ -25,8 +25,23 @@ export const CHANGELOG_GROUPS = [
 
 const GROUP_IDS = new Set(CHANGELOG_GROUPS.map((group) => group.id))
 
-/** 版本条目（最新的在最前） */
+/**
+ * 版本条目（最新的在最前）。
+ *
+ * 已发布版本才有 `version` 与 `date`；尚未发版的改动放在 `unreleased: true` 的条目里，
+ * 不写版本号 —— 这样 `LATEST_CHANGELOG_VERSION`（取第一条已发布版本）始终等于
+ * `package.json` 里的版本，而"未发布"段的累积不会让这条守卫失效。
+ */
 export const CHANGELOG = [
+  {
+    unreleased: true,
+    highlight: '骨架显示改为八面体骨骼',
+    groups: {
+      changed: [
+        '骨架显示改为八面体骨骼（对标 Blender 的显示方式）：由细长的菱形线框表示每根骨骼的朝向与长度，金色线条、穿透模型可见',
+      ],
+    },
+  },
   {
     version: '1.2.0',
     date: '2026-12-24',
@@ -88,8 +103,9 @@ export const CHANGELOG = [
   },
 ]
 
-/** 当前应用展示的最高版本（即最新一条） */
-export const LATEST_CHANGELOG_VERSION = CHANGELOG[0]?.version ?? ''
+/** 最新**已发布**版本（跳过未发布条目）：应与 package.json 的 version 一致 */
+export const LATEST_CHANGELOG_VERSION =
+  CHANGELOG.find((entry) => !entry.unreleased)?.version ?? ''
 
 /**
  * 取某条版本里**非空**的分类分组，按 CHANGELOG_GROUPS 的顺序返回。

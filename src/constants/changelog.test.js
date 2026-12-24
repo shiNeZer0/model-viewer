@@ -71,17 +71,28 @@ function markdownItemCount(section) {
 }
 
 describe('CHANGELOG 数据结构', () => {
-  it('版本号按从新到旧排列，且每条都有版本与日期', () => {
+  it('版本号按从新到旧排列，已发布条目都有版本与日期', () => {
     expect(CHANGELOG.length).toBeGreaterThan(0)
     for (const entry of CHANGELOG) {
+      // 「未发布」条目不写版本号与日期：它还没有对应的发行版本
+      if (entry.unreleased) continue
       expect(entry.version).toMatch(/^\d+\.\d+\.\d+$/)
       expect(entry.date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
     }
 
-    // 严格降序：排错顺序会让界面把旧版本标成"更新"
-    for (let index = 1; index < CHANGELOG.length; index += 1) {
-      expect(isNewerVersion(CHANGELOG[index - 1].version, CHANGELOG[index].version)).toBe(true)
+    // 严格降序：排错顺序会让界面把旧版本标成"更新"（未发布条目恒在最前，跳过）
+    const released = CHANGELOG.filter((entry) => !entry.unreleased)
+    for (let index = 1; index < released.length; index += 1) {
+      expect(isNewerVersion(released[index - 1].version, released[index].version)).toBe(true)
     }
+  })
+
+  it('「未发布」条目最多一条且必须在最前（否则发版时容易漏改）', () => {
+    const unreleasedIndices = CHANGELOG.map((entry, index) => (entry.unreleased ? index : -1)).filter(
+      (index) => index >= 0,
+    )
+    expect(unreleasedIndices.length).toBeLessThanOrEqual(1)
+    if (unreleasedIndices.length) expect(unreleasedIndices[0]).toBe(0)
   })
 
   it('只使用约定内的分类，且分类下确有条目', () => {
@@ -97,18 +108,19 @@ describe('CHANGELOG 数据结构', () => {
     }
   })
 
-  it('最新一条与 package.json 的版本一致（发版时必须两边同步）', () => {
+  it('最新**已发布**版本与 package.json 一致（未发布段的累积不应影响这条）', () => {
     expect(LATEST_CHANGELOG_VERSION).toBe(PACKAGE_VERSION)
   })
 })
 
 describe('CHANGELOG.md 与应用内数据保持一致', () => {
-  it('版本序列完全相同', () => {
-    expect(markdownVersions(MARKDOWN)).toEqual(CHANGELOG.map((entry) => entry.version))
+  it('已发布版本序列完全相同', () => {
+    const appVersions = CHANGELOG.filter((entry) => !entry.unreleased).map((entry) => entry.version)
+    expect(markdownVersions(MARKDOWN)).toEqual(appVersions)
   })
 
   it('每个版本的条目数量与 Markdown 一致（防止只改一份而静默分叉）', () => {
-    for (const entry of CHANGELOG) {
+    for (const entry of CHANGELOG.filter((item) => !item.unreleased)) {
       const section = markdownSection(MARKDOWN, entry.version)
       expect(section, `CHANGELOG.md 缺少 ${entry.version} 的段落`).not.toBe('')
 
@@ -118,6 +130,20 @@ describe('CHANGELOG.md 与应用内数据保持一致', () => {
         `${entry.version} 的条目数量不一致：CHANGELOG.md 与 changelog.js`,
       ).toBe(appCount)
     }
+  })
+
+  it('「未发布」段两边一致（否则未发版的改动会悄悄漏进发布说明）', () => {
+    const unreleased = CHANGELOG.find((entry) => entry.unreleased)
+    if (!unreleased) return
+
+    const section = markdownSection(MARKDOWN, '未发布')
+    expect(section, 'CHANGELOG.md 缺少 [未发布] 段落').not.toBe('')
+
+    const appCount = Object.values(unreleased.groups).reduce(
+      (total, list) => total + list.length,
+      0,
+    )
+    expect(markdownItemCount(section), '[未发布] 的条目数量不一致').toBe(appCount)
   })
 })
 

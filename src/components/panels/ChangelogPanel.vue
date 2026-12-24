@@ -23,11 +23,18 @@
           </div>
         </template>
 
-        <div v-for="entry in CHANGELOG" :key="entry.version" class="changelog__entry">
+        <div v-for="entry in CHANGELOG" :key="entry.version ?? 'unreleased'" class="changelog__entry">
           <div class="changelog__entry-head">
-            <span class="changelog__version">v{{ entry.version }}</span>
-            <span class="changelog__date">{{ entry.date }}</span>
-            <el-tag v-if="isNewerVersion(entry.version, currentVersion)" size="small" type="success">
+            <span class="changelog__version">{{ entry.unreleased ? '未发布' : `v${entry.version}` }}</span>
+            <span v-if="entry.date" class="changelog__date">{{ entry.date }}</span>
+            <el-tag v-if="entry.unreleased" size="small" type="info" effect="plain">
+              开发中
+            </el-tag>
+            <el-tag
+              v-else-if="isNewerVersion(entry.version, currentVersion)"
+              size="small"
+              type="success"
+            >
               未使用
             </el-tag>
             <el-tag v-else-if="entry.version === currentVersion" size="small" effect="plain">
@@ -69,9 +76,15 @@ const props = defineProps({
 
 const expanded = ref([])
 
-/** 比当前运行版本更新的条目数：用于折叠标题上的一眼提示 */
+/**
+ * 比当前运行版本更新的条目数：用于折叠标题上的一眼提示。
+ * 跳过「未发布」条目 —— 它还没有版本号，也不该算作"你可以升级到的新版本"。
+ */
 const newerCount = computed(
-  () => CHANGELOG.filter((entry) => isNewerVersion(entry.version, props.currentVersion)).length,
+  () =>
+    CHANGELOG.filter(
+      (entry) => !entry.unreleased && isNewerVersion(entry.version, props.currentVersion),
+    ).length,
 )
 
 function onToggle(value) {
