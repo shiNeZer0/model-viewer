@@ -1624,7 +1624,7 @@ save_screenshot 完成: 飞机发动机2-20261211-085433@3x.png（8257339 字节
 ## 未验证
 
 未在真实资源管理器界面人工确认（自动化只到"Shell 对每个尺寸都返回新图"这一层）。若仍不生效，需用户告知当时的**视图大小档位**与是否按过 F5，以区分"尺寸没覆盖"还是"界面刷新时机"。
-- [2026-12-22 14:31] [工作记录] 缩略图与预览窗格工作已提交推送（81ec24a..5a2b7be，4 个提交），Linux 改动按用户选择留在工作区 — 把缩略图/预览窗格整轮工作提交并推送到 `origin/main`（`81ec24a..5a2b7be`），按职责拆成 4 个提交：
+- [2026-12-22 14:31] [工作记录] 缩略图与预览窗格已提交推送（81ec24a..0da7372，5 个提交），工作区仅剩 Linux 两项 — 把缩略图/预览窗格整轮工作提交并推送到 `origin/main`，按职责拆成 5 个提交（最终 HEAD = `0da7372`，本地与远端已核对一致）：
 
 | 提交 | 内容 |
 |---|---|
@@ -1632,22 +1632,66 @@ save_screenshot 完成: 飞机发动机2-20261211-085433@3x.png（8257339 字节
 | `d19e05f` feat(thumbnail) | 应用侧 `commands/thumbnail.rs`（生成/删除/统计）、安装器集成、`windows = 0.61` 依赖、版本号 1.0.0→1.1.0 |
 | `da3490a` feat(viewer) | 工具条「生成缩略图」、`captureImage` 正方形取景、删除多余「正在打开」toast、平台层 `THUMBNAIL_UNSUPPORTED` |
 | `5a2b7be` docs | 设计文档 §51/§52、README 章节、`.gitignore` 两项 |
+| `0da7372` chore(memory) | `PROJECT_MEMORY.md`（memoir 写入产生的改动，按惯例单独提交） |
 
-本地 `HEAD` 与 `origin/main` 均为 `5a2b7be`，已核对一致。提交前跑过全量：`pnpm test` 614/614（53 文件）、`cargo test` 79/79。
+推送区间：`81ec24a..5a2b7be`（功能与文档）→ `5a2b7be..0da7372`（记忆）。提交前跑过全量：`pnpm test` 614/614（53 文件）、`cargo test` 79/79。
 
 ## 关键决定
 
-1. **`.acl-recovery/` 加入 `.gitignore`，不入库**。它含本机绝对路径（`E:\AI-Coding\model-viewer\src-tauri`）与用户 SID（`S-1-4-…`），是 DSH 沙箱 ACL 修复的环境产物，换机器即无意义且泄露本机目录结构。
+1. **`.acl-recovery/` 加入 `.gitignore`，不入库**。含本机绝对路径（`E:\AI-Coding\model-viewer\src-tauri`）与用户 SID（`S-1-4-…`），是 DSH 沙箱 ACL 修复的环境产物，换机器即无意义且泄露本机目录结构。
 2. **`src-tauri/resources/model_thumb_shell.dll` 继续不入库**（275 KB 编译产物，源码在 `crates/` 下）。
-3. **Linux 两项改动经询问后按用户选择保留在工作区、不提交**：`src-tauri/src/open_request.rs`（`percent_decode` + 6 测试）与 `src-tauri/tauri.linux.conf.json`（deb/appimage + 7 条 mimeType 关联）。这两项对 Windows 完全惰性，但仍未经任何实机验证。
+3. **Linux 两项改动经询问后按用户选择保留在工作区、不提交**：`src-tauri/src/open_request.rs`（`percent_decode` + 6 测试）与 `src-tauri/tauri.linux.conf.json`（deb/appimage + 7 条 mimeType 关联）。对 Windows 完全惰性，但**仍未经任何实机验证**。
 
-## 提交前审查发现
+## 提交前审查
 
-- 敏感词扫描（password/secret/token/api_key）在 `PROJECT_MEMORY.md` 命中，逐条核对确认是**历史叙述文字**（记录"VM 需要用户名密码但未猜测"这类事实），不是真实凭证，可入库。
+敏感词扫描（password/secret/token/api_key）在 `PROJECT_MEMORY.md` 命中多次，逐条核对确认全部是**叙述性/方法论文字**（如"VM 需要用户名密码但未猜测"、扫描命令本身的说明），不是真实凭证，可入库。
+
+## 当前工作区（唯一未提交项）
+
+`M src-tauri/src/open_request.rs` + `?? src-tauri/tauri.linux.conf.json` —— 即上述 Linux 两项，刻意保留。
 
 ## 未验证
 
 缩略图刷新仍需用户在真实资源管理器里实操确认（自动化只到"Shell 对每个尺寸都返回新图"）。Linux 支持仍未实机验证。
+- [2026-12-22 15:08] [工作记录] 用户实测闭环：重新生成后刷新目录缩略图即更新，并按实测修正了"无需F5"的过度表述 — 用户实测闭环确认：**重新生成缩略图后刷新目录（F5），资源管理器缩略图即更新**。缩略图/预览窗格功能至此端到端验收通过，两轮 bug 修复全部生效。
+
+## 本轮做的是"按实测修正文档"而非改代码
+
+用户反馈中"**刷新后**"三个字，与我此前写进 README 的"重新生成会立即生效：**不需要按 F5**"直接矛盾。那句话是**未经证实的推断**——自动化只证明了"Shell 对每个尺寸都返回新图"（数据层），没证明"已显示在屏幕上的图会自动重绘"。
+
+按实测改正三处：
+- `README.md`：改为"重新生成后需要刷新一下目录（F5）"，并说明原因
+- 设计文档 §51.11：标题改为"Explorer 自身有缩略图缓存（**已解决，但需刷新目录**）"，补实测结论
+- 设计文档 §51.12："写完 Explorer 取到的就是新图"限定为"**任何新发起的取图请求**都会拿到新图"，并新增「注意边界」段说明重绘时机不由扩展控制
+
+## 准确的边界表述（今后沿用）
+
+- **能保证**：写缓存后数据层是新的，任何新发起的取图请求都拿到新图（`[16,32,48,64,96,256]` 全档位已自动化覆盖）
+- **不能保证**：已显示在屏幕上的缩略图何时重绘——那由资源管理器自己的重绘时机决定
+- 因此正确说法是「刷新后更新」，不是「无需任何操作即更新」
+
+## 提交
+
+`8e71e30 docs: 按用户实测修正缩略图刷新的表述`，推送区间 `0da7372..8e71e30`，本地与 `origin/main` 一致。纯文档改动，未跑测试（不影响行为）。
+
+## 当前完整状态
+
+功能已全部完成并实测通过。剩余项：批量生成缩略图（可选）、代码签名（用户已决定不做）、已有旧缩略图需重新生成才变无黑边版本。工作区仅剩用户选择保留的 Linux 两项（`open_request.rs` 百分号解码、`tauri.linux.conf.json`），对 Windows 完全惰性且未实机验证。
+- [2026-12-24 11:24] [工作记录] 骨架显示：纯骨骼模型不再空白（设计文档 §53） — 用户反馈：只含骨骼、无网格的模型打开后一片空白。根因是几何体缺席打破两个前提：① Box3.setFromObject 返回空盒（min=+Infinity/max=-Infinity）→ ModelPlacement.apply() 直接 return null，居中/贴地失效；② fitToObject 见 isEmpty 早早 return null，相机停在初建角度；③ 树里没有可渲染对象，无论相机在哪都是背景。三者叠加=空白且无任何报错。
+
+方案分两层，新增 src/core/three/boneGizmos.js（沿用 lightGizmos/boundingBox 的「纯函数算 + 类来画」分层）：
+- 纯函数：analyzeModel → {boneCount,hasBones,hasGeometry,boneOnly,empty}；computeBoneBox 按骨骼世界坐标量盒（全重合时 fallbackPad 撑开，防相机半径≈0）；measureModelBox 有几何体时与 setFromObject 完全一致、没有才退化。
+- BoneOverlay：青蓝连线 + 暖黄关节（sizeAttenuation:false），depthTest:false+高 renderOrder，顶点写世界坐标挂 scene、不参与模型根变换，缓冲按容量分配 + drawRange 控制绘制量。
+
+刻意不用 three 的 SkeletonHelper：它只读 matrixWorld 不看 visible（层级树隐藏骨骼后线还在），且根骨骼无骨骼父级时一段线都画不出——只有一根骨骼的模型会再次变成空白。
+
+ViewerEngine 接线：setModel 开头先 detach（防读已销毁对象矩阵）；analyzeModel 后 boneOnly 自动开 showBones；ModelPlacement 仅在 boneOnly 时注入 {measure: measureModelBox}（可选参数，不传仍是原行为）；摆放后/播放动画时/applyVisibilityNow 后 bones.update()；fitToObject 与 focusNode 空盒退化到 measureModelBox；dispose 释放。
+
+一致性关键点：引擎自行打开 showBones 后必须用 persist:false 回写 displayStore，否则面板显示"关"、画面有骨架，点击是"关→关"无效操作。
+
+界面：模型信息页加「骨骼数」与「骨架显示」开关；加载时给出可操作提示；hierarchy 把 isBone 放在 Object3D 判定之前，且骨骼永不被 skipEmpty 剪掉（否则纯骨骼模型层级树是一片空）。
+
+验证：boneGizmos.test.js 25 项 + modelPlacement/hierarchy/stats/displayStore 新增用例；pnpm test 646/646（54 文件）；build:web 通过；Node 端到端实测旧路径 apply()=null、新路径居中贴地+相机距离 20.0+画 3 段线 4 关节+幂等不漂移。
 
 ## 经验教训 Lessons Learned
 
@@ -3396,6 +3440,32 @@ Explorer 的 ThumbCache 以「**源文件**路径 + 修改时间 + 大小」为�
 ## 边界
 - PowerShell 输出里的 `warning: LF will be replaced by CRLF` 是仓库既有换行策略的提示，不影响提交，可用 `Select-String -NotMatch 'LF will be replaced'` 过滤掉噪声。
 - 未经用户明确要求不提交不推送；本轮是用户明确要求"提交并推送"。
+- [2026-12-22 15:08] [经验教训] 区分"数据层已更新"与"界面已重绘"：自动化证明前者，别把它写成后者 — **"自动化测试通过"与"用户实测通过"之间的差距必须显式标注**，否则文档会写出过度断言。
+
+本项目的具体案例（2026-12-22）：
+- 自动化证明的是「`IThumbnailStreamCache::SetThumbnailStream` 写完后，`IShellItemImageFactory` 对 16/32/48/64/96/256 全部档位都返回新图」——这是**数据层**结论。
+- 我在 README 里写成了"重新生成会立即生效，**不需要按 F5**"——这是**界面层**推断，从未被验证。
+- 用户实测反馈的实际行为是"**刷新后**更新"，与我的断言矛盾，需要回头改文档。
+
+## 可复用做法
+
+1. **区分两种"生效"**：①数据层已更新（可控、可自动化验证）；②界面已重绘（由宿主程序的重绘时机决定，第三方扩展通常控制不了）。写文档时把断言严格限定在第①层。
+2. 表述范式：**"写完后任何新发起的请求都会拿到新图（刷新目录即可看到）"**，而不是"无需任何操作即生效"。
+3. 自动化测试的断言也要对齐：测"取图返回新内容"，**不要**测"屏幕上的像素变了"——后者在 API 层根本读不到，硬测只会得到假阳性。
+4. 用户反馈里的副词是信号：本例中"**刷新后**"三个字就是与我的文档断言冲突的关键证据，值得停下来核对而不是忽略。
+
+## 适用范围
+
+这是一般性工程习惯，不限于 Windows Shell 扩展。凡涉及"我们的组件改变了某个状态、由别的程序负责呈现"的场景都适用（资源管理器缩略图、任务栏图标、系统托盘、第三方 IDE 的文件树刷新等）。
+- [2026-12-24 11:27] [经验教训] 骨架连线缺失：复用临时向量导致线段两端点重合 — 现象：骨架显示只有关节点、没有骨骼之间的连线。
+
+根因：BoneOverlay.update() 里 `const position = scratchVector.setFromMatrixPosition(bone.matrixWorld)` 保留了模块级复用临时向量的**引用**，随后取父骨骼坐标时同一个 scratchVector 被再次赋值，导致 lineAttr 第二个端点写成父骨骼坐标 —— 两端点重合、线段长度 0，屏幕上只剩关节点。关节点因为 setXYZ 当场读了数字，所以没受影响。
+
+修复：先把自身坐标读成 boneX/boneY/boneZ 三个数字常量再使用，两处 setXYZ 都用数字或当场读取。已实测线段端点从 (1→1) 变为 (1→2) 等正确值。
+
+教训（可复用）：模块级复用临时向量（scratchVector）时，**绝不能把它作为长期引用跨赋值使用**——一次 setFrom 会覆盖上一次的值。要么立刻读成数字，要么为每个用途准备独立临时向量。
+
+为什么原测试没抓到：只断言 drawn.segments 数量与 drawRange.count，而 bug 产生的是"数量正确但长度为 0"的退化线段。已补回归测试：断言每条线段的两个端点坐标分别为父/子骨骼位置，并断言两端 Y 不相等（长度非零），同时断言关节点坐标。测试数 646→647。
 
 ## 行动指南 Action Guide
 
@@ -3513,46 +3583,50 @@ Explorer 的 ThumbCache 以「**源文件**路径 + 修改时间 + 大小」为�
 【复用要点】① 见到 `grantWrite(<workspace>)` / `SetNamedSecurityInfoW failed` 先想到**目录权限**，别去折腾 registry 或代理；② 脚本必须不受限运行，且**一次调用**即完成诊断+修复，不要拆成两次；③ 本项目的 `-Out` 不要放在技能资源目录（技能卸载即删）。
 
 【同类经验（本会话已确认）】vitest / vite / cargo 拉新依赖 / `pnpm tauri build` / `git push` 在受限沙箱下都需 `sandbox_permissions: danger-full-access`：vitest 与 vite 是子进程命名管道限制（`spawn EPERM`），git push 是 ssh 经 `sh.exe` 包装（`couldn't create signal pipe`）。纯本地 git 命令与 `node scripts/diagnose-sfc.cjs` 不需要放宽。
-- [2026-12-09 15:26] [行动指南] 项目状态（v1.1.0）：缩略图/预览扩展已交付，剩余签名与观感验收；附未提交改动清单 — model-viewer 当前状态（截至 2026-12-22，第 11 轮收尾）。**当前版本 1.1.0**（1.0.0 → 1.1.0，因新增缩略图与预览窗格两项功能而升 minor）。工作区有大量未提交改动（详见下方清单），是否提交由用户决定。
+- [2026-12-09 15:26] [行动指南] 项目状态（v1.1.0）：功能已全部提交推送（0da7372），唯一缺口是 Explorer 界面人工验收 — model-viewer 当前状态（截至 2026-12-22 第 25 轮收尾）。**版本 1.1.0**，功能已全部提交推送到 `origin/main`（`HEAD` = `0da7372`，本地与远端一致）。
 
-【已完成并真机验证的功能增量（相对 1.0.0）】
-- 手动生成资源管理器**缩略图**（应用内按钮 → 当前视角渲染 256×256 正方形 PNG → 缓存 → Shell 扩展读出来显示）
+## 已交付并真机验证（相对 1.0.0）
+- 手动生成资源管理器**缩略图**（应用内按钮 → 当前视角渲染 256×256 正方形 PNG → 缓存 → Shell 扩展读出）
 - 资源管理器**预览窗格大图**（`IPreviewHandler`，同一 DLL 第二个 CLSID）
 - 两者**随安装包自动注册/卸载**（NSIS installerHooks），装机即用
-- 详见设计文档 §51（缩略图/预览）与 §52（版本号提升）
+- 两轮 bug 修复：缩略图上下黑边（改正方形视锥取景）、预览图不更新（`IThumbnailStreamCache` 直接写 Explorer 缓存，**且必须按 [16,32,48,64,96,256] 逐档位写**）
+- 删除启动打开时多余的「正在打开」toast（进度只由 `LoadingOverlay` 反馈）
 
-【产物（实测）】
-- `ModelViewer_1.1.0_x64-setup.exe` — **14.87 MB**，FileVersion/ProductVersion = 1.1.0
-- `release/model-viewer.exe` — FileVersion/ProductVersion = 1.1.0
-- `bundle/nsis/` 同存 0.1.0 / 1.0.0 / 1.1.0 三个包，旧包不影响安装，装新版用 1.1.0
-- 扩展 DLL `model_thumb_shell.dll` 275 KB（`src-tauri/resources/`，**已 gitignore，是构建产物**）
+## 产物（实测）
+- `ModelViewer_1.1.0_x64-setup.exe` — 14.87 MB，FileVersion/ProductVersion = 1.1.0
+- 扩展 DLL `model_thumb_shell.dll` 275 KB（`src-tauri/resources/`，**已 gitignore**）
+- 已安装到 `D:\Programs\ModelViewer\`，扩展注册在 HKCU（per-user，无需管理员）
+- 用户真实缩略图缓存（7 个模型）完好
 
-【质量基线】pnpm test **607/607**（52 文件）、cargo test **79/79**、扩展 crate core **12** + shell **23**（含 4 个真机 e2e 套件：shell_probe / controlled_probe / dib_probe / preview_probe）。
+## 质量基线
+`pnpm test` **614/614**（53 文件）、`cargo test` **79/79**、core crate **12**、shell crate **全部通过 + 1 ignored**（`bust_probe` 否定实验证据）。
 
-【未提交改动范围（用户尚未决定是否提交）】
-- 新增：`src-tauri/crates/`（model-thumb-core、model-thumb-shell）、`src-tauri/src/commands/thumbnail.rs`、`src/core/thumbnail.js` + 测试、`scripts/register-thumbnail.ps1`、`scripts/build-thumbnail-shell.mjs`、`src-tauri/windows/thumbnail-hooks.nsh`、`src-tauri/tauri.linux.conf.json`
-- 修改：`package.json`、`tauri.conf.json`、`Cargo.toml/lock`、`lib.rs`、`paths.rs`、`commands/mod.rs`、`ViewerToolbar.vue`、`Viewer.vue`、`platform/*`、`error-messages.js`、`.gitignore`、`README.md`、`docs/设计文档.md`
-- 另有 Linux 需求的遗留未提交改动（用户明确**保留在工作区、不提交也不回退**）：README 的 Linux 节、设计文档 §13/§27.2、`open_request.rs` 的 percent_decode、`tauri.linux.conf.json`
-- `threejs-reference/` 仍 untracked，**不要擅自处理**
+## 唯一未提交项（用户明确选择保留在工作区）
+- `M src-tauri/src/open_request.rs`（`percent_decode` + 6 测试）
+- `?? src-tauri/tauri.linux.conf.json`（deb/appimage + 7 条 mimeType 关联）
 
-【仍未做（按价值排序）】
-1. 代码签名（用户已决定不做，首次运行仍提示"未知发布者"）。
+**这两个对 Windows 完全惰性，但 Linux 支持仍未经任何实机验证**（麒麟 V10 SP1 缺 WebKitGTK 4.1 与 soup3，跑不了 Tauri 2）。接续做 → 从 README「环境要求 → Linux」看起；彻底放弃 → `git checkout -- src-tauri/src/open_request.rs` 并删除 `tauri.linux.conf.json`。**不得把 Linux 支持当作已完成或已验证。**
+
+## 仍未做（按价值排序）
+1. **在真实资源管理器界面人工验收**缩略图刷新——自动化只到"Shell 对每个尺寸都返回新图"，到不了"屏幕上是新图"。若仍不生效，先问**视图大小档位**与是否按过 F5。
 2. 批量生成缩略图。
-3. 在**真实资源管理器窗口**里人工确认缩略图与预览窗格的观感（e2e 覆盖接口/子窗口/像素，不覆盖"用户在 Explorer 里看到什么"）。
-4. `Cargo.toml` 的 `license` 已填 MIT；`src/assets/` 空目录无害。
+3. 已有旧缩略图**不会自动重算**，需重新点一次「生成缩略图」。
+4. 代码签名（用户已决定不做，首次运行仍提示"未知发布者"）。
 
-【环境约束（务必保持）】
+## 环境约束（务必保持）
 - `pnpm-workspace.yaml` 的 `allowBuilds: esbuild: false` 不能删。
-- `PROJECT_MEMORY.md` 受控：每次 memoir 记录后工作区必多一处改动，需单独提交。
-- `.gitignore` 已忽略 `src-tauri/resources/model_thumb_shell.dll`、`public/draco`、`public/basis`、`benchmark-models`、`assets/hdr/`、`threejs-reference/`；**`public/hdr`（22 MB 内置压缩版）必须入库**。
+- **`PROJECT_MEMORY.md` 受控**：每次 memoir 记录后工作区必多一处改动，按惯例**单独提交**为 `chore(memory)`。
+- `.gitignore` 已忽略：`src-tauri/resources/model_thumb_shell.dll`、`.acl-recovery/`、`public/draco`、`public/basis`、`benchmark-models`、`assets/hdr/`、`threejs-reference/`；**`public/hdr`（22 MB 内置压缩版）必须入库**。
+- `threejs-reference/` 仍 untracked，**不要擅自处理**。
 - release 构建 1~2 分钟（lto + codegen-units=1）。
-- 验证素材：`G:\.cache\测试文件\models\` 15 个模型（最大 `飞机发动机2.glb` 36 MB）；`assets\hdr\` 8 张 HDR。
+- 远端 SSH 协议，`git push origin main` 无沙箱拦截。
+- 验证素材：`G:\.cache\测试文件\models\` 15 个模型（最大 `飞机发动机2.glb` 36 MB）。
 - 日志 `~/.model-viewer/app/app.log`（2 MB × 5、UTC、只记末段文件名）；数据库 `app.db`（迁移 1-4）；环境贴图 `app/env/`；缩略图缓存 `app/thumbs/`（**卸载不清，随"删除应用数据"一起删**）。
 
-【验证口诀（已固化）】
-- 正常启动加载模型 = 7 行日志；只有 1 行 = 前端引擎构造抛错。跑前先 `Stop-Process -Force` 清残留实例。
-- commit message 里"已完成/有测试"的断言必须现场跑命令确认。
-- 用户反馈"功能正常"时也要找日志 + 落盘文件双证据。
+## 验证口诀（已固化）
+- 正常启动加载模型 = 7 行日志；只有 1 行 = 前端引擎构造抛错。
+- **排查"加载卡住"先截图**：Tauri 渲染在 `msedgewebview2.exe` 子进程，只看主进程 CPU/内存会严重低估；加载成功路径**无日志**。用 `GetWindowRect` + `PrintWindow` 看窗口。
+- 跑前先 `Stop-Process -Force` 清残留实例。
 - [2026-12-09 17:30] [行动指南] 优化推进顺序：安全三件套 → 体积（解码器去重/EP 按需）→ 工程债（granted_dirs 删表、日志、release profile、ViewerEngine 拆分） — 后续若要推进 model-viewer 的优化（本轮只盘点未动手，选项待用户定），按这个顺序最划算：
 
 【第一步｜最小安全修复集，合计不到一小时，互不冲突】
@@ -3874,27 +3948,40 @@ Linux 实机需优先验证的四条（按风险排序）：① asset 协议读�
 **环境备忘**：`vmrun.exe` 在 `C:\Program Files (x86)\VMware\VMware Workstation\`；取 guest 输出须重定向到文件再 `CopyFileFromGuestToHost`（runScriptInGuest 不回传 stdout）；麒麟 VM 已关机（`Total running VMs: 0`）；`src-tauri/target` 曾有 ACL 写入拒绝，已修复，备份在未入库的 `.acl-recovery/`（**勿删**）。
 
 **硬约束**：Linux 支持至今**零实机运行验证**，任何文档/汇报都不得表述为"已支持"或"已验证"。
-- [2026-12-22 11:05] [行动指南] 缩略图与预览窗格：功能与两轮 bug 修复已完成，唯一缺口是真实 Explorer 界面人工验收 — 缩略图/预览窗格功能的后续行动与环境约束。**已完成并真机验证**：①安装器集成（DLL 随 `bundle.resources` 打包、NSIS installerHooks 自动注册清理）；②资源管理器预览窗格大图（`IPreviewHandler`）；③缩略图上下黑边（改正方形视锥取景）；④预览图不更新（`IThumbnailStreamCache::SetThumbnailStream` 直接写 Explorer 缓存，且必须按 `[16,32,48,64,96,256]` **逐档位**写）；⑤启动打开时多余的「正在打开」toast 已删除（进度只由 `LoadingOverlay` 反馈）。
+- [2026-12-22 11:05] [行动指南] 缩略图与预览窗格：用户实测已闭环（刷新目录即更新），无未验收项，剩批量生成等可选增强 — 缩略图/预览窗格功能的后续行动与环境约束。**用户实测已闭环**：重新生成缩略图后**刷新目录（F5）**，资源管理器缩略图即更新。功能侧无未验收项。
 
-**仍未做（按价值排序）**
-1. **在真实资源管理器界面人工验收**——自动化只到"Shell 对每个尺寸都返回新图"，到不了"屏幕上是新图"。这是唯一验收缺口。若用户反馈仍不生效，先问**视图大小档位**（小/中/大/超大图标）与是否按过 F5，以区分"尺寸没覆盖"还是"界面刷新时机"。
-2. 批量生成缩略图。
-3. 已有旧缩略图**不会自动重算**，需重新点一次「生成缩略图」（若在意可考虑"批量重算"）。
+**已完成并真机验证**
+1. 安装器集成（DLL 随 `bundle.resources` 打包、NSIS installerHooks 自动注册清理）
+2. 资源管理器预览窗格大图（`IPreviewHandler`）
+3. 缩略图上下黑边 → 改正方形视锥取景
+4. 预览图不更新 → `IThumbnailStreamCache::SetThumbnailStream` 直接写 Explorer 缓存，**且必须按 `[16,32,48,64,96,256]` 逐档位写**（缓存键含尺寸）
+5. 启动打开时多余的「正在打开」toast 已删除（进度只由 `LoadingOverlay` 反馈）
+6. 用户实测：刷新目录后缩略图更新 ✅
+
+**正确的效果表述（别写过头）**
+- 能保证：写缓存后**数据层**是新的，任何**新发起**的取图请求都拿到新图
+- 不能保证：**已显示在屏幕上**的缩略图何时重绘——由资源管理器自己的重绘时机决定
+- 所以是「刷新后更新」，**不是**「无需任何操作即更新」
+
+**还剩的事（都不紧迫）**
+1. 批量生成缩略图。
+2. 已有旧缩略图**不会自动重算**，需重新点一次「生成缩略图」才会变成无黑边版本。
+3. 代码签名（用户已决定不做，首次运行仍提示"未知发布者"）。
 4. 卸载**不清**缩略图缓存（随"删除应用数据"勾选项一起删）——刻意如此。
 
 **必须记住的约束**
 - 缓存只写 `<home>/.model-viewer/app/thumbs`，**绝不改动用户模型目录**；缓存键/元数据字段改动 = 旧缓存全部失效，`model-thumb-core` 与两侧必须同步。
-- 只有**生成过**的模型有缩略图/预览（用户明确选择的形态）；Web 预览无此能力。
+- 只有**生成过**的模型有缩略图/预览；Web 预览无此能力（抛 `THUMBNAIL_UNSUPPORTED`）。
 - 该能力**仅 Windows**。
 - **两个能力两个 CLSID**：缩略图 `{7D3B9C14-…}`、预览 `{4A8C2F91-…}`，同 Dll 按 `rclsid` 分派；两个都必须带 `DisableProcessIsolation=1`。
-- **刷新缩略图唯一有效路径**：`IThumbnailStreamCache::SetThumbnailStream`（CLSID `{CBE0FED3-…}`，`windows` crate 常量名 `ThumbnailStreamCache`），**且必须逐档位写**（键含尺寸）。所有 `SHChangeNotify` 变体实测无效，不要再试。
+- **刷新缩略图唯一有效路径**：`IThumbnailStreamCache::SetThumbnailStream`（CLSID `{CBE0FED3-…}`，`windows` crate 常量名 `ThumbnailStreamCache`），**必须逐档位写**。所有 `SHChangeNotify` 变体实测无效，不要再试。
 - `src-tauri/resources/model_thumb_shell.dll` 是构建产物、已 gitignore；由 `scripts/build-thumbnail-shell.mjs` 构建后复制。
 - 从源码运行需手动跑 `scripts/register-thumbnail.ps1`；装机版无需额外操作。
-- 验证入口（`src-tauri/crates/model-thumb-shell`）：`shell_probe`（缩略图 e2e）、`controlled_probe`、`dib_probe`、`preview_probe`（预览窗格像素）、`push_cache_probe`（写 Shell 缓存）、`real_model_probe`（真实模型/单尺寸）、`size_probe`（尺寸维度定案）、`multi_size_probe`（尺寸清单完整性 + 逐尺寸回归）、`real_model_multi_size_probe`（真实模型全档位，前后备份还原用户缓存）、`bust_probe`（否定实验，**已 `#[ignore]`**）。跑前必须先注册 DLL；预览测试须 `ShowWindow` + 泵消息队列。
-- **排查"加载卡住"先截图**：Tauri 渲染在 `msedgewebview2.exe` 子进程，只看主进程 CPU/内存会严重低估；加载成功路径**无日志**。用 `GetWindowRect` + `PrintWindow` 直接看窗口。
+- 验证入口（`src-tauri/crates/model-thumb-shell`）：`shell_probe`、`controlled_probe`、`dib_probe`、`preview_probe`、`push_cache_probe`、`real_model_probe`、`size_probe`、`multi_size_probe`、`real_model_multi_size_probe`、`bust_probe`（已 `#[ignore]`）。跑前必须先注册 DLL；预览测试须 `ShowWindow` + 泵消息队列。
+- **排查"加载卡住"先截图**：Tauri 渲染在 `msedgewebview2.exe` 子进程，只看主进程 CPU/内存会严重低估；加载成功路径**无日志**。
 - 若某台机器不显示缩略图/预览：第一查**文件默认打开程序**，第二查 Explorer 缩略图缓存（F5）。
 
-**环境现状**：版本 **1.1.0**；扩展随安装包装到 `D:\Programs\ModelViewer\`，注册在 HKCU；用户真实缩略图缓存（7 个模型）完好；测试残留 `.mv-*` 目录与 fixture 缓存条目已清理。
+**环境现状**：版本 **1.1.0**；扩展随安装包装到 `D:\Programs\ModelViewer\`，注册在 HKCU；远端 `origin/main` = `8e71e30`；用户真实缩略图缓存完好。
 
 ## 备注 Notes
 
