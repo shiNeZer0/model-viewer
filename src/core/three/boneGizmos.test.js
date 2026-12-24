@@ -20,6 +20,7 @@ import {
   collectVisibleBones,
   computeBoneBox,
   computeBoneSegments,
+  dedupeBones,
   hasRenderableGeometry,
   measureModelBox,
   pushOctahedralBone,
@@ -343,6 +344,121 @@ describe('computeBoneSegments（推导 head/tail）', () => {
     const segments = computeBoneSegments(collectBones(root))
     // 至少不该出现"除根之外全部孤立"的退化
     expect(segments.filter((item) => item.hasChain).length).toBeGreaterThanOrEqual(3)
+  })
+})
+
+/*
+ * 回归：真实 FBX 的"影子骨骼"导致骨架出现大量多余且未连接的小菱形。
+ *
+ * 实测模型（Mixamo 来源的角色 FBX）129 根骨骼里有 64 组是「父骨骼下面挂一份
+ * 同名、同位置、无子级」的影子副本：
+ *
+ *     Thumb3(真) ├─ Thumb3(影子)
+ *                └─ Thumb4(真) └─ Thumb4(影子)
+ *
+ * 影子走"叶子/兜底"分支，画出一串与主链无关的小菱形 —— 用户红框圈出的就是它们。
+ */
+describe('dedupeBones（去掉同名同位置的影子骨骼）', () => {
+  /** 造一段带影子副本的链：每根真骨骼下面挂一份同名同位置的叶子副本 */
+  function buildShadowedChain() {
+    const root = new Group()
+    let parent = root
+    const real = []
+    for (let index = 0; index < 3; index += 1) {
+      const bone = new Bone()
+      bone.name = `bone-${index}`
+      bone.position.set(0, 1, 0)
+      parent.add(bone)
+      real.push(bone)
+
+      // 影子：与真骨骼同名同位置，且没有子级
+      const shadow = new Bone()
+      shadow.name = `bone-${index}`
+      bone.add(shadow)
+
+      parent = bone
+    }
+    root.updateWorldMatrix(true, true)
+    return { root, real }
+  }
+
+  it('去掉影子后骨骼数减半，且剩下的骨骼仍连成链', () => {
+    const { root } = buildShadowedChain()
+    const raw = collectBones(root)
+    expect(raw).toHaveLength(6) // 3 真 + 3 影子
+
+    const unique = dedupeBones(raw)
+    expect(unique).toHaveLength(3)
+
+    const segments = computeBoneSegments(unique)
+    expect(segments.filter((item) => !item.hasChain)).toEqual([])
+    /*
+     * 首尾相连：bone-0 的 tail 落在 bone-1 的 head 上。
+     * 每根骨骼相对父级 +1，因此世界坐标依次是 y=1、2、3。
+     */
+    const byName = new Map(segments.map((item) => [item.bone.name, item]))
+    expect(byName.get('bone-0').head.toArray()).toEqual([0, 1, 0])
+    expect(byName.get('bone-0').tail.toArray()).toEqual([0, 2, 0])
+    expect(byName.get('bone-1').tail.toArray()).toEqual([0, 3, 0])
+  })
+
+  it('影子被剔除后，父级的骨骼子级不再包含影子（否则 tail 会指向不显示的骨骼）', () => {
+    const { root } = buildShadowedChain()
+    const unique = dedupeBones(collectBones(root))
+    const uniqueSet = new Set(unique)
+
+    for (const bone of unique) {
+      const aliveKids = (bone.children ?? []).filter(
+        (child) => child?.isBone && uniqueSet.has(child),
+      )
+      const allKids = (bone.children ?? []).filter((child) => child?.isBone)
+      // 剔除后若有"骨骼子级"，至少得有一个是活的；不能只剩影子
+      if (allKids.length) {
+        // 末端骨骼允许没有活子级（它是叶子），但中间骨骼必须有
+        if (bone.name !== 'bone-2') expect(aliveKids.length).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('两套完整骨架并排挂载（无父子同名关系）时也能去重', () => {
+    const root = new Group()
+    const layerA = new Group()
+    const layerB = new Group()
+    root.add(layerA, layerB)
+
+    // 两层各放同样位置的同名骨骼，互不为父子
+    for (const layer of [layerA, layerB]) {
+      for (let index = 0; index < 3; index += 1) {
+        const bone = new Bone()
+        bone.name = `joint-${index}`
+        bone.position.set(0, index, 0)
+        layer.add(bone)
+      }
+    }
+    root.updateWorldMatrix(true, true)
+
+    expect(collectBones(root)).toHaveLength(6)
+    expect(dedupeBones(collectBones(root))).toHaveLength(3)
+  })
+
+  it('名字不同但位置重合的骨骼不会被误删（它们可能是合法的分叉点）', () => {
+    const root = new Group()
+    const a = new Bone()
+    a.name = 'shoulder'
+    const b = new Bone()
+    b.name = 'clavicle'
+    a.add(b) // 同名才算影子，名字不同必须保留
+    root.add(a)
+    root.updateWorldMatrix(true, true)
+
+    expect(dedupeBones(collectBones(root))).toHaveLength(2)
+  })
+
+  it('空输入与单元素输入直接返回，不抛错', () => {
+    expect(dedupeBones([])).toEqual([])
+    expect(dedupeBones(null)).toEqual([])
+    const single = new Bone()
+    expect(dedupeBones([single])).toEqual([single])
   })
 })
 

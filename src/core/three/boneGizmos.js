@@ -81,6 +81,130 @@ export function collectVisibleBones(root) {
   return bones
 }
 
+/**
+ * 去掉"同名且世界坐标重合"的重复骨骼（每个重复组只保留一份）。
+ *
+ * ## 为什么必须去重（真实事故）
+ *
+ * Mixamo 等来源的 FBX 常把**两套骨架**叠在同一棵对象树里：
+ * `Beta_Surface` 与 `Beta_Joints` 各带一份同名骨骼，位置完全一致。
+ * 实测某角色模型 129 根骨骼里有 64 组是这种重复。
+ *
+ * 后果不只是"多画一遍"：重复骨骼往往是**叶子**（没有自己的子级），
+ * 于是它们走"叶子延长/兜底"分支，画出一堆与主链无关的小菱形 ——
+ * 用户看到的"多余且未连接的骨骼"就是它们。
+ *
+ * 保留策略：同一组里优先保留**有子级**的那一份（那是真正撑起链条的骨骼）；
+ * 若都有/都没有子级，则保留"子级也在这组之外"的那一份 —— 这样它画出的 tail
+ * 能落在另一根**会显示**的骨骼上，不会指向一个被丢弃的重复项而变成悬空线
+ * （实测：手指末端 Thumb4/Index4 等 12 根曾因此悬空）。最后才按遍历顺序取第一个。
+ *
+ * @param {Array} bones 骨骼列表
+ * @returns {Array} 去重后的骨骼列表
+ */
+export function dedupeBones(bones) {
+  if (!Array.isArray(bones) || bones.length < 2) return bones ?? []
+
+  const inputSet = new Set(bones)
+  const nameOf = (bone) => bone.name ?? ''
+  const worldOf = (bone) => {
+    bone.updateWorldMatrix(true, false)
+    return scratchVector.setFromMatrixPosition(bone.matrixWorld).clone()
+  }
+
+  /*
+   * 第一优先：剔除"影子骨骼"。
+   *
+   * 实测的 FBX 结构（Mixamo/Maya 导出常见）是每根骨骼下面挂一份**与自己同名、
+   * 同位置、且没有子级**的副本：
+   *
+   *     Thumb3(真) ├─ Thumb3(影子)
+   *                └─ Thumb4(真) └─ Thumb4(影子)
+   *
+   * 这种影子是纯粹的冗余节点，画出来就是一串叠在真骨骼上的小菱形。
+   * 判据取三条同时成立：与父级同名、与父级世界坐标重合、自身没有骨骼子级 ——
+   * 三者齐备才剔除，避免误删"确实与父级同名的合法骨骼"。
+   */
+  /*
+   * 注意"成对判断"：同名同位置的两份骨骼里，要剔除**叶子那份**、保留能续上链的那份。
+   *
+   * 实测结构是「真骨骼 A 下面挂着同名影子 A'，A 同时还有真子级 B」：
+   * 只按"没有骨骼子级 ⇒ 影子"做单侧判断会误删 —— 因为被删掉的 A' 恰好是
+   * 别的判断里 A 的子级，删完 A 的 children 里就只剩影子了，tail 随之指向不存在的骨骼。
+   * 因此这里先收集候选，再逐组比对：叶子的一份让位给有子级的一份。
+   */
+  const sameNameChild = new Map()
+  for (const bone of bones) {
+    const parent = bone.parent
+    if (!parent?.isBone || !inputSet.has(parent)) continue
+    if (nameOf(parent) !== nameOf(bone)) continue
+    if (worldOf(parent).distanceTo(worldOf(bone)) > 1e-4) continue
+    sameNameChild.set(bone, parent)
+  }
+
+  const shadow = new Set()
+  for (const [child, parent] of sameNameChild) {
+    const childHasKids = (child.children ?? []).some((node) => node?.isBone)
+    const parentHasOtherKids = (parent.children ?? []).some(
+      (node) => node?.isBone && node !== child,
+    )
+    /*
+     * 剔除条件：这份子骨骼没有自己的骨骼子级，而父级另有别的骨骼子级。
+     * 也就是说它纯粹是父级的影子副本（真链由父级的其它子级延续）。
+     * 若父级只有它一个子级，则它可能就是链条的延续，保留。
+     */
+    if (!childHasKids && parentHasOtherKids) shadow.add(child)
+  }
+
+  const remaining = bones.filter((bone) => !shadow.has(bone))
+  if (remaining.length < 2) return remaining
+
+  /*
+   * 第二优先：按"名字 + 位置"分组，每组再保留一份。
+   * 这覆盖另一种重复形态（两套完整骨架并排挂在同一父级下，
+   * 没有父子同名关系，因此上面的影子判据抓不到）。
+   */
+  const groups = new Map()
+  for (const bone of remaining) {
+    const position = worldOf(bone)
+    const key = `${nameOf(bone)}|${position.x.toFixed(4)},${position.y.toFixed(4)},${position.z.toFixed(4)}`
+    const list = groups.get(key)
+    if (list) list.push(bone)
+    else groups.set(key, [bone])
+  }
+
+  const kept = []
+  for (const list of groups.values()) {
+    if (list.length === 1) {
+      kept.push(list[0])
+      continue
+    }
+
+    const groupSet = new Set(list)
+    /** 该骨骼的骨骼子级里，有几个不在本重复组内（>0 说明 tail 会落在"会显示"的骨骼上） */
+    const externalKidCount = (bone) =>
+      (bone.children ?? []).filter((child) => child?.isBone && !groupSet.has(child)).length
+
+    const scored = list.map((bone) => ({
+      bone,
+      hasKids: (bone.children ?? []).some((child) => child?.isBone) ? 1 : 0,
+      externalKids: externalKidCount(bone),
+    }))
+
+    // 先比"有没有子级"，再比"子级是否在组外"，最后保持遍历顺序（稳定）
+    scored.sort((left, right) => right.hasKids - left.hasKids || right.externalKids - left.externalKids)
+    kept.push(scored[0].bone)
+  }
+
+  /*
+   * 保持原有遍历顺序：把 kept 按原列表索引排序。
+   * 顺序影响"扁平骨架推断父级"时的候选稳定性，因此不能随手用 Map 的插入序。
+   */
+  const order = new Map(bones.map((bone, index) => [bone, index]))
+  kept.sort((left, right) => (order.get(left) ?? 0) - (order.get(right) ?? 0))
+  return kept
+}
+
 /** 节点是否带"能画出东西"的几何体（点云/线也算：它们在视口里是可见的） */
 function hasDrawableGeometry(node) {
   const renderable = Boolean(
@@ -107,7 +231,12 @@ export function hasRenderableGeometry(root) {
  *   empty=true 表示连骨骼都没有（可能只含动画数据或空场景），要明确告知用户。
  */
 export function analyzeModel(root) {
-  const boneCount = collectBones(root).length
+  /*
+   * 报**去重后**的骨骼数：混音源（Mixamo 等）导出的 FBX 常用两套重合骨架
+   * 撑起两个 SkinnedMesh（Skin 与 Joints），直接数节点会让「骨骼数」虚高一倍。
+   * 用户在界面上看到的是"这个模型有多少根骨骼"，应该按逻辑骨骼算。
+   */
+  const boneCount = dedupeBones(collectBones(root)).length
   const hasGeometry = hasRenderableGeometry(root)
   return {
     boneCount,
@@ -709,14 +838,20 @@ export class BoneOverlay {
    */
   attach(root) {
     this.modelRoot = root ?? null
-    this.boneCount = collectBones(root).length
+    /*
+     * 先去重再统计与建拓扑：模型里可能存在"同名且重合"的两套骨架
+     * （Mixamo 的 Beta_Surface / Beta_Joints 就是如此），
+     * 不去重的话重复骨骼会画出一堆与主链无关的小菱形（见 dedupeBones 的说明）。
+     */
+    const allBones = dedupeBones(collectBones(root))
+    this.boneCount = allBones.length
     /*
      * 拓扑只在这里算一次（见 parentMap 的说明）：update() 会被动画逐帧调用，
      * 而拓扑推断是 O(n²)。注意用的是**全部骨骼**而不是当前可见的骨骼 ——
      * 隐藏一根骨骼不应该让它下面整条链的父子关系断掉。
      */
     this.parentMap = inferBoneHierarchy(
-      collectBones(root).map((bone) => ({
+      allBones.map((bone) => ({
         bone,
         head: new Vector3().setFromMatrixPosition(bone.matrixWorld),
       })),
@@ -771,7 +906,11 @@ export class BoneOverlay {
       return this.drawn
     }
 
-    const bones = collectVisibleBones(this.modelRoot)
+    /*
+     * 可见骨骼同样要去重：`parentMap` 是按去重后的骨骼建的，
+     * 若这里传入含重复项的列表，重复骨骼会因为不在 parentMap 里而被当成孤立骨骼。
+     */
+    const bones = dedupeBones(collectVisibleBones(this.modelRoot))
     this.ensureCapacity(bones.length)
 
     /*
