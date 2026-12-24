@@ -383,54 +383,108 @@ export function computeBoneSegments(bones, { fallbackLength = 1, parentMap = nul
     const kids = (childrenOf.get(bone) ?? []).filter((kid) => kid.bone !== bone)
 
     /*
-     * 有子骨骼：tail 取"方向最接近子级均值"的那个子骨骼**本身的位置**，而不是均值。
-     * 均值会把骨盆这类分叉节点压成很短的一段（长度甚至趋近 0），看起来骨骼缩成一团；
-     * 取单个真实子骨骼则长度、朝向都稳定，单子骨骼时 tail 正好落在子骨骼上、首尾相连。
+     * 有子骨骼：tail 落到**某一个子骨骼**的位置上（不是均值 —— 均值会把骨盆这类
+     * 分叉点压成很短一段甚至趋近 0）。关键是"选哪个子骨骼"，这决定整副骨架看起来
+     * 是否合理，实测踩过坑：
+     *
+     * 曾用"方向最接近所有子级均值"来选，结果骨盆 hips 选中了左大腿而不是脊柱
+     * （左右大腿对称，均值方向偏向它们），导致**脊柱链在骨盆处断掉**，
+     * 与 Godot/Blender 的显示对不上。
+     *
+     * 现在按严格优先级挑，顺序本身就是"哪条才是主干"的判断：
+     * 1. 顺着父级方向延续的那个（骨骼链在拓扑上多是直线延续：
+     *    hips→spine 是延续，hips→大腿是拐弯，因此延续者才是主干）；
+     * 2. 子树最大的那个（根骨骼没有父级方向可参考时，用"谁的子孙最多"判断主干）；
+     * 3. 长度更长的那个（前面的都打平时的兜底倾向）。
      */
     if (kids.length) {
-      const average = kids
-        .reduce((sum, kid) => sum.add(kid.head), new Vector3())
-        .divideScalar(kids.length)
-      const averageDirection = new Vector3().subVectors(average, head)
-      const averageLength = averageDirection.length()
-
-      if (averageLength > 1e-6) {
-        averageDirection.divideScalar(averageLength)
-        let best = null
-        let bestScore = -Infinity
-        for (const kid of kids) {
-          const offset = new Vector3().subVectors(kid.head, head)
-          const length = offset.length()
-          if (length <= 1e-6) continue
-          /*
-           * 方向越接近均值越好；同等接近时取更远的（更像一根真正的骨骼）。
-           * 注意 must 先 normalize 再 dot，且**不能**用 divideScalar 原地改 offset ——
-           * 这里之前就踩过：division 把 offset 改成单位向量后，后面再拿它算长度就错了。
-           */
-          const direction = offset.clone().divideScalar(length)
-          const score = direction.dot(averageDirection) + length * 1e-6
-          if (score > bestScore) {
-            bestScore = score
-            best = kid
-          }
+      /*
+       * 子树规模。注意入参必须是**骨骼对象**，并且内部沿对象树的 children 递归 ——
+       * 这里曾经写成 `byBone.has(child)`，而 byBone 的键就是骨骼对象本身，
+       * 看起来没错，但传入的 kid 是 `{bone, head}` 包装对象，导致子树恒为 0、
+       * "选主干"这一整条逻辑静默失效（实测骨盆仍然错连到大腿）。
+       */
+      const subtreeCache = new Map()
+      const subtreeSize = (node) => {
+        if (subtreeCache.has(node)) return subtreeCache.get(node)
+        let total = 0
+        for (const child of node.children ?? []) {
+          if (!child?.isBone || !byBone.has(child)) continue
+          total += 1 + subtreeSize(child)
         }
-        if (best) {
-          const length = head.distanceTo(best.head)
-          if (length > 1e-6) {
-            /*
-             * chainDepth 只表示"向上能数到几层"，根骨骼天然是 0。
-             * 这里必须额外标记 `hasChain`：根骨骼虽然 depth=0，但它有子级、是有连接的一环，
-             * 不能被当成"孤立骨骼"去做"从重心向外"的后处理（那会覆盖掉正确的 tail）。
-             * 本项目实测正是这个覆盖导致整副骨架的根骨骼方向全错。
-             */
-            return {
-              bone,
-              head,
-              tail: best.head.clone(),
-              length,
-              chainDepth: boneDepth(bone, parents),
-              hasChain: true,
-            }
+        subtreeCache.set(node, total)
+        return total
+      }
+
+      // 父级 → 自身的方向（根骨骼没有父级，用 null 表示"无参考方向"）
+      const inboundParent = byBone.get(parents.get(bone))
+      let inboundDirection = null
+      if (inboundParent) {
+        const inbound = new Vector3().subVectors(head, inboundParent.head)
+        if (inbound.lengthSq() > 1e-12) inboundDirection = inbound.normalize()
+      }
+
+      let best = null
+      let bestScore = -Infinity
+      for (const kid of kids) {
+        const offset = new Vector3().subVectors(kid.head, head)
+        const length = offset.length()
+        if (length <= 1e-6) continue
+        const direction = offset.clone().divideScalar(length)
+
+        /*
+         * 三项加权，量级差开到足够大保证是**严格优先级**而不是加权平均：
+         * - 延续父方向（×20000）：决定主干不被分叉抢走。有父方向时它∈[0,2]，
+         *   与"无父方向"（恒 0）互不干扰
+         * - 子树规模（×100，上限 999）：根骨骼（无父方向）时用它选主干 ——
+         *   骨盆的子树是整条脊柱+双臂（53），远大于单条腿（4），因此会正确选脊柱
+         * - 长度（×0.01）：只在前两项打平时起作用
+         */
+        /*
+         * 挑"主干子级"的三级优先级 —— 每一级都对应一个几何事实：
+         *
+         * 1. **是否延续父方向**（dot ≥ 0.7，夹角 < 45°）：主干在拓扑上基本是直线延续。
+         *    用离散档位而非连续点积：实测 Spine2 的 Neck(dot=1.000) 与左右肩(dot=0.925)
+         *    只差一点点，连续点积会被子树规模反超，脊柱又断在胸口。
+         * 2. **方向最接近父方向**：同属"延续"档时（例如 Neck 与肩都过了 0.7 阈值），
+         *    谁更直谁就是主干 —— 这一条把 Neck 正确地排在肩膀之前，
+         *    而不会像"子树规模"那样把主干让给子孙更多的肩膀。
+         * 3. **长度**：前面都打平时取更长的那根（更像真实骨骼）。
+         */
+        /*
+         * 根骨骼（没有父方向）没有"延续"可言，此时用**子树规模**判定主干：
+         * 骨盆的子树是整条脊柱+双臂（实测 53），远大于单条腿（4），因此会选脊柱。
+         * 有父方向时子树规模不参与打分 —— 否则会像肩膀那样"子孙多就抢走主干"。
+         */
+        const alignment = inboundDirection ? direction.dot(inboundDirection) : 0
+        const continuesParent = inboundDirection && alignment >= 0.7 ? 1 : 0
+        // kids 里是 `{bone, head}` 包装对象，取子树规模要传它里面的骨骼对象
+        const structural = inboundDirection ? 0 : Math.min(subtreeSize(kid.bone), 999)
+        const score =
+          continuesParent * 20000 + alignment * 1000 + structural * 100 + length * 0.01
+
+        if (score > bestScore) {
+          bestScore = score
+          best = kid
+        }
+      }
+
+      if (best) {
+        const length = head.distanceTo(best.head)
+        if (length > 1e-6) {
+          /*
+           * chainDepth 只表示"向上能数到几层"，根骨骼天然是 0。
+           * 这里必须额外标记 `hasChain`：根骨骼虽然 depth=0，但它有子级、是有连接的一环，
+           * 不能被当成"孤立骨骼"去做"从重心向外"的后处理（那会覆盖掉正确的 tail）。
+           * 本项目实测正是这个覆盖导致整副骨架的根骨骼方向全错。
+           */
+          return {
+            bone,
+            head,
+            tail: best.head.clone(),
+            length,
+            chainDepth: boneDepth(bone, parents),
+            hasChain: true,
           }
         }
       }

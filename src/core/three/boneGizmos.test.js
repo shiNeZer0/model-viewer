@@ -454,6 +454,104 @@ describe('dedupeBones（去掉同名同位置的影子骨骼）', () => {
     expect(dedupeBones(collectBones(root))).toHaveLength(2)
   })
 
+  /*
+   * 回归：分叉点把 tail 连到了错误的子骨骼，导致主链中断。
+   *
+   * 真实事故（Mixamo 角色 FBX）：骨盆 hips 有 3 个子骨骼——
+   * 左/右大腿与脊柱。早期按"方向最接近子级均值"选，左右大腿对称、均值偏向它们，
+   * 于是骨盆连到了大腿，**脊柱链在骨盆处断掉**，与 Godot/Blender 的显示对不上。
+   *
+   * 正确判据分两种情形：
+   * - 有父方向：谁更顺延父方向谁是主干（胸口处 Neck 比肩膀更直，故选 Neck）；
+   * - 无父方向（根骨骼）：谁的子树最大谁是主干（骨盆的脊柱子树远大于单条腿）。
+   */
+  it('根骨骼（无父方向）按子树规模选主干：骨盆连脊柱而不是大腿', () => {
+    const root = new Group()
+    const hips = new Bone()
+    hips.name = 'hips'
+    hips.position.set(0, 0, 0)
+    root.add(hips)
+
+    // 左右大腿：对称、等长
+    for (const side of [-1, 1]) {
+      const upLeg = new Bone()
+      upLeg.name = side < 0 ? 'leftUpLeg' : 'rightUpLeg'
+      upLeg.position.set(side * 0.1, -1, 0)
+      hips.add(upLeg)
+      const shin = new Bone()
+      shin.position.set(0, -1, 0)
+      upLeg.add(shin)
+    }
+
+    // 脊柱：向上，且子孙很多（主干）
+    const spine = new Bone()
+    spine.name = 'spine'
+    spine.position.set(0, 1, 0)
+    hips.add(spine)
+    let cursor = spine
+    for (let index = 0; index < 5; index += 1) {
+      const next = new Bone()
+      next.name = `spine-${index}`
+      next.position.set(0, 1, 0)
+      cursor.add(next)
+      cursor = next
+    }
+    root.updateWorldMatrix(true, true)
+
+    const segment = computeBoneSegments(collectBones(root)).find((item) => item.bone === hips)
+    // tail 必须落在脊柱上（主干），而不是任一条腿
+    expect(segment.tail.toArray()).toEqual([0, 1, 0])
+  })
+
+  it('有父方向时按"更顺延父方向"选主干：胸口连脖子而不是肩膀', () => {
+    const root = new Group()
+    /*
+     * 必须让 spine2 处在链条中间（有父方向），否则它会走"根骨骼按子树规模"分支，
+     * 测不到这里想验证的"顺延父方向"逻辑。
+     */
+    const spine1 = new Bone()
+    spine1.name = 'spine1'
+    spine1.position.set(0, 0, 0)
+    root.add(spine1)
+
+    const spine2 = new Bone()
+    spine2.name = 'spine2'
+    spine2.position.set(0, 1, 0) // 相对 spine1 正上方 → 父方向是 +Y
+    spine1.add(spine2)
+
+    // 脖子：正上方，完全顺延（dot = 1）
+    const neck = new Bone()
+    neck.name = 'neck'
+    neck.position.set(0, 1, 0)
+    spine2.add(neck)
+
+    // 左右肩：横向偏一点（dot ≈ 0.87），但子树更大
+    for (const side of [-1, 1]) {
+      const shoulder = new Bone()
+      shoulder.name = side < 0 ? 'leftShoulder' : 'rightShoulder'
+      shoulder.position.set(side * 0.5, 1, 0)
+      spine2.add(shoulder)
+      // 给肩加很多子孙，模拟"子树更大"，验证它不会因此抢走主干
+      let cursor = shoulder
+      for (let index = 0; index < 12; index += 1) {
+        const next = new Bone()
+        next.position.set(side * 0.2, 0, 0)
+        cursor.add(next)
+        cursor = next
+      }
+    }
+    root.updateWorldMatrix(true, true)
+
+    const segment = computeBoneSegments(collectBones(root)).find((item) => item.bone === spine2)
+    /*
+     * tail 必须落在脖子上（更顺延），而不是子孙更多的肩膀。
+     * 世界坐标：spine1 在 y=0，spine2 在 y=1，neck 相对 spine2 再 +1 → y=2。
+     */
+    expect(segment.tail.toArray()).toEqual([0, 2, 0])
+    // 确认没有连到肩膀（肩膀的世界坐标是 x=±1.5）
+    expect(Math.abs(segment.tail.x)).toBeLessThan(1e-6)
+  })
+
   it('空输入与单元素输入直接返回，不抛错', () => {
     expect(dedupeBones([])).toEqual([])
     expect(dedupeBones(null)).toEqual([])
