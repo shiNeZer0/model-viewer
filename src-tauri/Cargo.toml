@@ -1,6 +1,6 @@
 [package]
 name = "model-viewer"
-version = "1.1.0"
+version = "1.2.0"
 description = "三维模型查看器（Tauri 2 + Vue 3 + Three.js）"
 authors = ["shinezer0"]
 license = "MIT"

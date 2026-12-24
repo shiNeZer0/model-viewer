@@ -223,9 +223,17 @@ pwsh -File scripts/register-thumbnail.ps1 -Unregister   # 完全注销（不动�
 - 生成后可能需要刷新目录（F5）才看到；模型文件改动后旧缩略图自动失效、回退默认图标
 - 从源码运行（不是安装包安装）时需要手动执行一次注册脚本
 
-## 版本（v1.1.0）
+## 版本（v1.2.0）
 
-> **当前版本 1.1.0**（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处同步；界面「关于」里的版本号由 vite 在构建期从 `package.json` 注入，不再硬编码）。
+> **当前版本 1.2.0**（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处同步；界面「关于」里的版本号由 vite 在构建期从 `package.json` 注入，不再硬编码）。
+>
+> **逐版本变更见仓库根的 [CHANGELOG.md](CHANGELOG.md)**，应用内「设置 → 关于 → 更新日志」展示同一份内容
+> （数据源 `src/constants/changelog.js`，有单测比对两者一致性）。
+>
+> **1.2.0 新增**：**骨架显示** —— 把骨骼画成连线与关节标记，并随层级树的隐藏状态变化。
+> 只含骨骼、不含网格的模型（导出时漏带网格，或本身就是一套骨架数据）会**自动显示骨架**，
+> 且居中/贴地与自动适配视角改为按骨骼位置计算；这类文件此前打开是一片空白且无任何报错
+> （见设计文档 §53）。属新增功能，按语义化版本升 minor 位（1.1.0 → 1.2.0）。
 >
 > **1.1.0 新增**：资源管理器**缩略图**（手动生成的 256×256 缓存图）与**预览窗格大图**，
 > 由一个随安装包分发的 275 KB Shell 扩展（`src-tauri/crates/model-thumb-shell`）提供，
