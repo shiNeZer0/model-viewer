@@ -1763,7 +1763,7 @@ ViewerEngine 接线：setModel 开头先 detach（防读已销毁对象矩阵）
 - `pnpm test` 658/658（55 文件）通过；release notes 可从 raw.githubusercontent.com 正常读取（HTTP 200）。
 
 **遗留**：工作区仍保留 Linux 两项（`open_request.rs`、`tauri.linux.conf.json`），照旧未提交。上传安装包需用户网页操作（本机无 gh CLI）。
-- [2026-12-24 15:31] [工作记录] 缩略图改为按文件身份回配：移动/重命名模型后自动跟随（commit 36cef80） — 用户反馈"移动模型文件后缩略图就没了"。查明绑定机制并实现自动跟随，已真机验证。
+- [2026-12-24 15:31] [工作记录] 缩略图按文件身份回配：移动/重命名后自动跟随（36cef80 + 记忆 4fa4931，已推送） — 用户反馈"移动模型文件后缩略图就没了"。查明绑定机制并实现自动跟随，已真机验证并推送。
 
 ## 绑定机制（回答用户提问）
 
@@ -1794,11 +1794,49 @@ ViewerEngine 接线：setModel 开头先 detach（防读已销毁对象矩阵）
 - **真机**：真实 `导弹车.glb` 移到新目录后，256px 与 96px 两个档位都取到原缩略图
 - 对照实验（`relink_vs_negcache_probe.rs`）：阶段1 仅靠回配 → 库内能解析但 Shell 无图；阶段2 给新路径写直接缓存 → Shell 立刻给图。该实验一度让我误判为"Shell 缓存了路径级否定结果"，实际是 com.rs 丢弃 Relinked
 - core 19 例（新增 7）、shell 18 例（新增 3 集成）+ 3 个真机 e2e；`pnpm test` 658/658、主程序 79/79
-- 提交推送：`36cef80`（`89f8035..36cef80`）
+
+## 提交状态
+
+- `36cef80` feat(thumbnail): 移动或重命名模型后，缩略图自动跟随（`89f8035..36cef80`）
+- `4fa4931` chore(memory): 记录回配机制与 enum 变体漏改教训（`36cef80..4fa4931`）
+- 本地 HEAD 与 `origin/main` 均为 **`4fa4931`**
+- 提交前敏感词扫描零命中；工作区仅剩用户选择保留的 Linux 两项（`open_request.rs`、`tauri.linux.conf.json`）
 
 ## 未解决
 
 同一文件**复制**成两份时不会回配（无法判断归属），两处需各自生成一次。这是刻意的取舍，不是缺陷。
+- [2026-12-24 15:55] [工作记录] 修复升级安装报"Error opening file for writing"：PREINSTALL 钩子三级释放 DLL 占用（ef81f16） — 用户升级安装时报 `Error opening file for writing: D:\Programs\ModelViewer\model_thumb_shell.dll`，卡在重试/忽略对话框。已修复并推送 `ef81f16`。
+
+## 根因
+
+`DisableProcessIsolation=1` 的必然副作用：为了让缩略图能显示，Shell 扩展必须在 **explorer.exe 自己的进程里**加载；代价是 explorer 长期持有该 DLL，NSIS 覆盖写时直接失败。
+
+## 修复（`src-tauri/windows/thumbnail-hooks.nsh`）
+
+新增 `NSIS_HOOK_PREINSTALL`（必须位于 `File` 拷贝之前），分三级降级：
+
+1. **先尝试直接 `Delete` 旧 DLL** —— 成功说明无人占用，根本不动用户的资源管理器
+2. **删不掉才停 explorer**，等 1.5 秒后再删一次；判断是否在跑用 `tasklist /FI ... /NH | find /I explorer.exe` 的**退出码**（找到=0、找不到=1），刻意不用 `${ProcessExists}`——当前工具链的 NSIS include 里没有这个宏
+3. **仍有非 explorer 的占用**（杀软扫描等）：**不阻断安装**，保留旧 DLL、照常注册、不再弹错误框，POSTINSTALL 提示"重启后重新安装以启用新版本"
+
+配套：`POSTINSTALL` 只在确实停过 explorer 时才拉回（全新安装不碰它）；卸载侧新增 `PREUNINSTALL` 先释放占用，否则 `Delete` 静默失败会留下孤儿 DLL（此前实测过卸载后目录只剩这个文件），`POSTUNINSTALL` 再恢复 explorer。
+
+用 `$R9` 传"是否停过 explorer"、`$R8` 传"旧 DLL 是否残留"，跨钩子通信。
+
+## 验证
+
+- 用外部进程 `LoadLibrary` 锁定 DLL → 静默安装**返回 0、不卡在错误对话框**、两个 CLSID 注册项完好、DLL 保持旧版（即设计中的降级路径）
+- 干净安装后已装 DLL 哈希与源文件一致，两个 CLSID 均指向正确路径
+- `pnpm tauri build` 通过（印证 NSIS 语法正确），core 19、shell 18 + e2e 全绿
+- 自测时加在 `lib.rs` 的临时标记已彻底清除并 `git checkout` 还原
+
+## 给用户的指示
+
+先结束所有 explorer 进程或重启电脑再装一次——否则可能只走降级路径、保留旧版。
+
+## 遗留
+
+工作区仍有 Linux 两项（`open_request.rs`、`tauri.linux.conf.json`，用户选择保留）与 `PROJECT_MEMORY.md` 未提交。
 
 ## 经验教训 Lessons Learned
 
@@ -3640,6 +3678,46 @@ match lookup {
 ## 附带教训：自造对照实验的判读要谨慎
 
 本轮我做过一个"阶段1 仅回配 / 阶段2 写直接缓存"的对照实验，看到"阶段1 无图、阶段2 有图"就推断成"Shell 按路径缓存了否定结果"，这个结论是**错的** —— 真实原因是 com.rs 丢弃 Relinked。教训：对照实验只能排除变量，**不能替代代码审查**；当实验结果指向"外部系统有某种黑箱行为"时，先复查自己这一侧有没有漏掉的调用点。
+- [2026-12-24 15:56] [经验教训] Shell 扩展 DLL 被 explorer 占用：安装/卸载钩子的三级降级与 NSIS 宏可用性实测 — 本项目（Tauri 2 + NSIS 装机版，`E:\AI-Coding\model-viewer`）**Shell 扩展 DLL 在安装/卸载时被占用**的完整处理经验，均实测。
+
+## 问题为什么必然存在
+
+`DisableProcessIsolation=1` 不是可选优化，而是缩略图能显示的前提（不加则 `HBITMAP` 跨进程传不回来，Shell 报 `WTS_E_FAILEDEXTRACTION`）。它的直接后果是：**Shell 扩展在 `explorer.exe` 自己的进程里加载**，于是 explorer 长期持有该 DLL → NSIS 覆盖写时报 `Error opening file for writing` 并卡在重试/忽略对话框。
+
+这是架构决定的，**不要试图"优化掉"DisableProcessIsolation 来回避占用**——那会直接让功能失效。
+
+## 正确做法：三级降级（`NSIS_HOOK_PREINSTALL`）
+
+钩子必须放 `PREINSTALL`——安装器生成物 `installer.nsi` 里 `!insertmacro NSIS_HOOK_PREINSTALL` 位于 `File` 拷贝之前，`POSTINSTALL` 太晚。
+
+1. **先 `Delete` 旧文件**：成功 = 无人占用，不动用户环境（多数"没打开过资源管理器"的情况走这条）
+2. **删不掉 → 停 explorer → 等 1.5 秒 → 再删**：`Sleep` 不能省，explorer 卸载 DLL 有延迟
+3. **仍被占用（杀软扫描/其他程序 LoadLibrary）→ 不阻断安装**：保留旧 DLL、照常注册、结束提示"重启后重新安装"。硬失败会让用户既没装上新版又留半截状态，比降级更糟
+
+跨钩子通信靠 NSIS 全局寄存器：`$R9`（是否停过 explorer，决定 POSTINSTALL 要不要拉回）、`$R8`（旧 DLL 是否残留，决定提示哪种文案）。
+
+卸载侧同理：`PREUNINSTALL` 先释放占用，否则 `Delete "$INSTDIR\model_thumb_shell.dll"` **静默失败**留下孤儿 DLL（真机实测过：卸载后目录里只剩这个文件），`POSTUNINSTALL` 再恢复 explorer。
+
+## NSIS 宏可用性的实测结论
+
+- **`${ProcessExists}` 不存在**于当前工具链（`%LOCALAPPDATA%\tauri\NSIS\Include` 里没有），不要用
+- **`StrFunc.nsh` 里也没有现成的 `${StrContains}`**，得先 Initialize
+- 想判断进程在不在，最稳的是：`nsExec::Exec 'cmd /c tasklist /FI "IMAGENAME eq explorer.exe" /NH | find /I "explorer.exe" >nul'` 再 `Pop $0` 看**退出码**（0=找到，1=找不到），不解析输出文本
+- `${If} ${FileExists}` 可用（`LogicLib` + `FileFunc` 已被 tauri 的 installer.nsi 间接引入）
+- `nsExec::Exec` 不会等子进程真正跑完就返回的情况要留意；需确保执行完用 `Sleep` 兜一下
+
+## 判断"安装是否真的换了 DLL"
+
+**不能看文件时间戳**：NSIS 打包会保留源文件的修改时间，装出来和包内一样。**必须比 SHA256**：
+`(Get-FileHash <installed>).Hash` vs `(Get-FileHash src-tauri/resources/model_thumb_shell.dll).Hash`
+
+## 自测占用场景的正确手法
+
+别用 `Start-Process powershell -ArgumentList` 传含 `@"..."@` 的多行脚本（转义会炸）。写成临时 `.ps1` 文件再 `Start-Process pwsh -File <path>`，脚本里 `Add-Type` + `[Locker]::LoadLibraryW($dll)` 后 `Start-Sleep` 保持占用。测试完记得杀进程、删临时脚本。
+
+## 附带教训：自测给源码加标记后必须彻底还原
+
+本轮为制造 DLL 哈希差异，往 `lib.rs` 追加了 `// SELFTEST_MARKER` 注释。用 `-replace` 清理失败（正则没匹配上），最后按行号截断才清干净，再用 `git checkout --` 确认无残留。**验证差异应优先用"改一行注释→构建→比哈希→还原"的闭环，并当场确认 `git diff` 为空。**
 
 ## 行动指南 Action Guide
 
@@ -4122,40 +4200,41 @@ Linux 实机需优先验证的四条（按风险排序）：① asset 协议读�
 **环境备忘**：`vmrun.exe` 在 `C:\Program Files (x86)\VMware\VMware Workstation\`；取 guest 输出须重定向到文件再 `CopyFileFromGuestToHost`（runScriptInGuest 不回传 stdout）；麒麟 VM 已关机（`Total running VMs: 0`）；`src-tauri/target` 曾有 ACL 写入拒绝，已修复，备份在未入库的 `.acl-recovery/`（**勿删**）。
 
 **硬约束**：Linux 支持至今**零实机运行验证**，任何文档/汇报都不得表述为"已支持"或"已验证"。
-- [2026-12-22 11:05] [行动指南] 缩略图与预览窗格：含移动跟随（回配），剩复制成两份不配等刻意限制 — 缩略图/预览窗格功能的后续行动与环境约束。**用户实测已闭环**：重新生成缩略图后刷新目录（F5）即更新；移动/重命名模型后缩略图自动跟随（回配）。
+- [2026-12-22 11:05] [行动指南] 缩略图与预览窗格：含移动跟随与安装器占用修复，剩复制成两份不配等刻意限制 — 缩略图/预览窗格功能的后续行动与环境约束。**用户实测已闭环**：重新生成缩略图后刷新目录（F5）即更新；移动/重命名模型后缩略图自动跟随（回配）。
 
 **已完成并真机验证**
 1. 安装器集成（DLL 随 `bundle.resources` 打包、NSIS installerHooks 自动注册清理）
 2. 资源管理器预览窗格大图（`IPreviewHandler`，独立 CLSID）
 3. 缩略图上下黑边 → 改正方形视锥取景
 4. 预览图不更新 → `IThumbnailStreamCache::SetThumbnailStream` 直接写 Explorer 缓存，**必须按 `[16,32,48,64,96,256]` 逐档位写**（缓存键含尺寸）
-5. 启动打开时多余的「正在打开」toast 已删除（进度只由 `LoadingOverlay` 反馈）
-6. **移动/重命名模型后缩略图自动跟随** → 回配机制（`pick_relink_candidate`，大小精确相等 + mtime 差 ≤2 秒，多条匹配放弃）
+5. 启动打开时多余的「正在打开」toast 已删除
+6. 移动/重命名模型后缩略图自动跟随 → 回配（`pick_relink_candidate`，大小精确相等 + mtime 差 ≤2 秒，多条匹配放弃）
+7. **升级安装报"Error opening file for writing"** → `NSIS_HOOK_PREINSTALL` 三级降级释放 DLL 占用（`ef81f16`）
 
 **正确的效果表述（别写过头）**
 - 能保证：写缓存后**数据层**是新的，任何**新发起**的取图请求都拿到新图
 - 不能保证：**已显示在屏幕上**的缩略图何时重绘——由资源管理器自己的重绘时机决定
 - 所以是「刷新后更新」，**不是**「无需任何操作即更新」
 
-**仍存在的限制（刻意取舍，不是缺陷）**
-- 同一文件**复制**成两份时不会回配（无法判断归属），两处需各自生成一次。
+**仍存在的限制（刻意取舍）**
+- 同一文件**复制**成两份时不回配（无法判断归属），两处需各自生成一次。
 - 已有旧缩略图不会自动重算，需重新生成才变无黑边版本。
 
 **必须记住的约束**
-- 缓存只写 `<home>/.model-viewer/app/thumbs`，**绝不改动用户模型目录**；缓存键/元数据字段改动 = 旧缓存全失效，`model-thumb-core` 与两侧必须同步。
-- 绑定方式：**绝对路径**归一化后的 FNV-1a 64 作键，不看文件内容；元数据的 `sourcePath` 不参与定位（只排障）。
-- **两个能力两个 CLSID**：缩略图 `{7D3B9C14-…}`、预览 `{4A8C2F91-…}`，同 Dll 按 `rclsid` 分派；都必须带 `DisableProcessIsolation=1`。
-- **刷新缩略图唯一有效路径**：`IThumbnailStreamCache::SetThumbnailStream`（CLSID `{CBE0FED3-…}`，`windows` crate 常量名 `ThumbnailStreamCache`），必须逐档位写。所有 `SHChangeNotify` 变体实测无效。
+- 缓存只写 `<home>/.model-viewer/app/thumbs`，**绝不改动用户模型目录**；绑定方式是**绝对路径**归一化后的 FNV-1a 64，不看文件内容；元数据的 `sourcePath` 不参与定位（只排障）。
+- **两个能力两个 CLSID**：缩略图 `{7D3B9C14-…}`、预览 `{4A8C2F91-…}`；都必须带 `DisableProcessIsolation=1`（这是功能前提，代价是 explorer 会占用 DLL）。
+- **刷新缩略图唯一有效路径**：`IThumbnailStreamCache::SetThumbnailStream`，必须逐档位写。所有 `SHChangeNotify` 变体实测无效。
 - **新增 `Lookup` 变体必须同步所有消费点**：`com.rs`（Shell 主路径）、`cache.rs`、`preview.rs`。`com.rs` 曾漏掉 `Relinked` 导致"库内能解析、界面无图"。
+- **安装/卸载的占用处理**：`PREINSTALL` / `PREUNINSTALL` 钩子先 `Delete` → 删不掉再停 explorer 等 1.5s 再删 → 仍不行则降级不阻断。`${ProcessExists}` 与 `${StrContains}` 在当前 NSIS include 里**不存在**，判断进程用 `tasklist ... | find` 的退出码。
+- **判断 DLL 是否真被替换必须比 SHA256**，不能看时间戳（NSIS 保留源文件 mtime）。
 - `src-tauri/resources/model_thumb_shell.dll` 是构建产物、已 gitignore；由 `scripts/build-thumbnail-shell.mjs` 构建后复制。
-- **升级安装的坑**：explorer 会一直持有旧 DLL，导致 NSIS 覆盖失败（安装成功但 DLL 仍是旧的）。正确做法：停 explorer → 把旧 DLL 改名或删除 → 装 → 再启 explorer。
-- **打包的坑**：`pnpm tauri build` 有时只 `Built application` 而不重新打 bundle；先删旧安装包再打包可强制重打。验证方法是 `7z l <setup.exe>` 看内部 DLL 时间戳。
+- **打包的坑**：`pnpm tauri build` 有时只 `Built application` 而不重打 bundle；先删旧安装包再打包可强制重打。验证用 `7z l <setup.exe>` 看内部 DLL。
 - 从源码运行需手动跑 `scripts/register-thumbnail.ps1`；装机版无需额外操作。
 - 验证入口（`src-tauri/crates/model-thumb-shell`）：`shell_probe`、`controlled_probe`、`dib_probe`、`preview_probe`、`push_cache_probe`、`real_model_probe`、`size_probe`、`multi_size_probe`、`real_model_multi_size_probe`、`relink_move_probe`、`relink_user_scenario_probe`、`relink_vs_negcache_probe`、`bust_probe`（已 `#[ignore]`）。跑前必须先注册 DLL；预览测试须 `ShowWindow` + 泵消息队列。
 - **排查"加载卡住"先截图**：Tauri 渲染在 `msedgewebview2.exe` 子进程，只看主进程 CPU/内存会严重低估；加载成功路径无日志。
 - 若某台机器不显示缩略图/预览：第一查**文件默认打开程序**，第二查 Explorer 缩略图缓存（F5）。
 
-**环境现状**：版本 **1.2.0**（当前 HEAD `36cef80`）；扩展装在 `D:\Programs\ModelViewer\`，注册在 HKCU；用户真实缩略图缓存完好。
+**环境现状**：版本 **1.2.0**；远端 `origin/main` = `ef81f16`；扩展装在 `D:\Programs\ModelViewer\`，注册在 HKCU；工作区仅剩用户选择保留的 Linux 两项与 `PROJECT_MEMORY.md`。
 - [2026-12-24 11:34] [行动指南] 更新日志/版本号三方案已选定为方案 2 并完成（见 987c505f4329） — 方案 2 已由用户选定并**实施完成**（`a68e3aa` + `f86d7b2`，HEAD = f86d7b2，已推送）。本条的待决策性质已失效，详见记忆 [987c505f4329]「更新日志已交付：应用内面板 + CHANGELOG.md，版本升到 1.2.0」。
 
 实际落地情况（取代原先的三选一描述）：
