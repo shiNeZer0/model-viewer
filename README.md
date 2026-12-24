@@ -9,6 +9,20 @@
 | 桌面版 | Tauri 2 + WebView2 | 系统对话框 / 从资源管理器拖入（走 asset 协议） | SQLite（`~/.model-viewer/app/app.db`） |
 | Web 预览 | 任意静态托管 / 开发服务器 | 文件选择框 / 拖入页面 | localStorage |
 
+## 下载
+
+**Windows x64 安装包见 [Releases](https://github.com/shiNeZer0/model-viewer/releases)**（最新版：
+`ModelViewer_1.2.0_x64-setup.exe`，14.87 MB）。下载后双击安装即可，缩略图与预览窗格的
+Shell 扩展会随安装包自动注册，无需额外操作。
+
+> **关于「未知发布者」**：本项目不做代码签名（无付费证书），Windows 首次运行会弹出 SmartScreen 警告，
+> 点「更多信息 → 仍要运行」即可 —— 这是**预期现象，不是文件被篡改**。需要核验时，用 Releases
+> 页给出的 SHA-256 自行比对：`Get-FileHash .\ModelViewer_1.2.0_x64-setup.exe -Algorithm SHA256`。
+>
+> 本项目**没有自动更新通道**，看到新版本时下载新安装包覆盖安装即可。
+
+各版本变更见 [CHANGELOG.md](CHANGELOG.md)，应用内「设置 → 关于 → 更新日志」也能查看同一份内容。
+
 ## 环境要求
 
 - Node.js 22（见 `.nvmrc`）+ pnpm（**不使用 npm**，仓库已删除 `package-lock.json`）
@@ -246,7 +260,8 @@ pwsh -File scripts/register-thumbnail.ps1 -Unregister   # 完全注销（不动�
 > 截图导出**正常**（实测 3× 高清导出 4.34 MB / 8.26 MB 两张 PNG，由系统对话框选择保存位置）。
 > 两者与 36 MB / 97 万面模型的加载、视图与着色切换、keep-alive 切页往返一并验证通过，未发现缺陷。
 > **安装包**：1.0.0 时为 `ModelViewer_1.0.0_x64-setup.exe`（14.75 MB）；1.1.0 为
-> `ModelViewer_1.1.0_x64-setup.exe`（**14.87 MB**，新增缩略图/预览扩展 DLL 约 275 KB）。
+> `ModelViewer_1.1.0_x64-setup.exe`（**14.87 MB**，新增缩略图/预览扩展 DLL 约 275 KB）；
+> 1.2.0 为 `ModelViewer_1.2.0_x64-setup.exe`（**15,596,092 字节**，内容与 1.1.0 同为 14.87 MB 量级）。
 > `FileVersion` / `ProductVersion` 随版本号同步，`LegalCopyright` 已填。旧版本直接覆盖安装即可；
 > 各版本 `identifier` 相同，不会并存多条卸载记录。
 >
