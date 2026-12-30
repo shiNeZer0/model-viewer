@@ -315,7 +315,7 @@ src-tauri/
   migrations/        SQLite 迁移（append-only）
 tests/fixtures/      前后端共用的测试数据（格式嗅探向量）
 docs/设计文档.md      完整设计方案与接口契约
-assets/Icon.png      应用图标源图（2048×2048，透明背景）；改图标后跑 pnpm tauri icon assets/Icon.png（见设计文档 §32）
+assets/icon.svg      应用图标源图（256×256 矢量）；改图标后跑 pnpm tauri icon assets/icon.svg（见设计文档 §32）
 scripts/register-thumbnail.ps1  注册/注销/查看资源管理器缩略图扩展（per-user，无需管理员）
 ```
 
