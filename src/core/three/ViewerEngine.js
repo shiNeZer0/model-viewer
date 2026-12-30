@@ -311,8 +311,9 @@ export class ViewerEngine {
   /**
    * 设置某个后处理通道的开关与参数（UI → 引擎的唯一入口）。
    *
-   * 低性能模式在这里**压制**「重」通道：UI 的开关仍照常保存，但实际渲染关闭 ——
-   * 这样退出低性能模式后用户的设置自然恢复，不需要再维护一份"被压制的意图"。
+   * 低性能模式在这里**压制**「重」通道：UI 的开关仍照常保存，但实际渲染关闭，
+   * 同时把被压制的通道记进 PostFx.suppressedHeavy —— 退出低性能模式时只恢复这些通道，
+   * 用户本来就关着的泛光 / 景深不会被误开。
    */
   setPostFxChannel(id, { enabled, settings } = {}) {
     const state = this.postFx.channels.get(id)
@@ -320,8 +321,18 @@ export class ViewerEngine {
 
     if (settings) this.postFx.setChannelSettings(id, settings)
     if (enabled !== undefined) {
-      const suppressed = this.lowPerformance && state.definition.heavy
-      this.postFx.setChannelEnabled(id, suppressed ? false : enabled)
+      if (this.lowPerformance && state.definition.heavy) {
+        // 低性能模式：用户意图仍保存在 store，但实际渲染保持关闭；记住被压制的通道以便退出时只恢复它们
+        if (enabled) {
+          this.postFx.suppressChannel(id)
+        } else {
+          this.postFx.unsuppressChannel(id)
+          this.postFx.setChannelEnabled(id, false)
+        }
+      } else {
+        this.postFx.unsuppressChannel(id)
+        this.postFx.setChannelEnabled(id, enabled)
+      }
     }
     this.noteActivity()
     return true
@@ -706,6 +717,9 @@ export class ViewerEngine {
         this.handleResize()
         this.renderFrame()
       } else if (exportRatio !== baseRatio) {
+        // 导出时像素比变了，但显示尺寸没变：handleResize 的短路键里包含像素比，
+        // 必须清掉键，否则恢复被短路挡掉，渲染器会停留在导出倍率上（默认 2×）。
+        this.lastResizeKey = null
         this.handleResize()
         this.renderFrame()
       }
@@ -1069,11 +1083,8 @@ export class ViewerEngine {
     this.cancelCameraTween()
 
     // 旧的选中对象已随上一个模型释放，描边必须清空（否则会描到一个已销毁的对象上）
-    const outlinePass = this.postFx.getChannelPass('outline')
-    if (outlinePass) {
-      outlinePass.selectedObjects = []
-      this.postFx.refreshChannel('outline')
-    }
+    // 描边 pass 现在按需创建：清空时可能还没建，setSelectedNode('') 稍后会同步清空并刷新
+    this.setSelectedNode('')
 
     let disposal = null
     if (this.currentRoot) {
@@ -1357,11 +1368,11 @@ export class ViewerEngine {
    */
   setSelectedNode(nodeId) {
     const node = nodeId ? this.hierarchy.nodeById.get(nodeId) ?? null : null
-    const pass = this.postFx.getChannelPass('outline')
-    if (pass) {
-      pass.selectedObjects = node ? [node] : []
-      this.postFx.refreshChannel('outline')
-    }
+    /*
+     * 描边通道按需创建：选中对象记在通道状态里，管线在「已启用且非恒等」时才创建 pass ——
+     * 未选中时不会白占 7 个离屏缓冲，首次选中时也能立即出现描边。
+     */
+    this.postFx.setChannelSettings('outline', { selectedObjects: node ? [node] : [] })
     this.noteActivity()
     return Boolean(node)
   }

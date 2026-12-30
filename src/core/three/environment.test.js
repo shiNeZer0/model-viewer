@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { builtinEnvironmentUrl } from '../../constants/builtinEnvironments.js'
 import {
@@ -251,5 +251,87 @@ describe('EnvironmentManager', () => {
   it('缺少渲染器或场景时立即报错（fail fast）', () => {
     expect(() => new EnvironmentManager(null, {})).toThrow()
     expect(() => new EnvironmentManager({}, null)).toThrow()
+  })
+
+  /**
+   * PMREM 生成器返回的是 WebGLRenderTarget，不只是 texture。
+   * 只 dispose `.texture` 不会回收 GPU 侧的 framebuffer 等目标资源，切换环境会持续泄漏；
+   * 因此必须保留整个目标并在切换 / 清空 / 销毁时调用 `target.dispose()`。
+   */
+  function createFakeEnvironmentManager() {
+    const scene = { environment: null, environmentIntensity: 1 }
+    const manager = new EnvironmentManager({}, scene)
+    const targets = []
+    manager.generator = {
+      fromEquirectangular: vi.fn(() => {
+        const target = {
+          texture: { id: targets.length, dispose: vi.fn() },
+          dispose: vi.fn(),
+        }
+        targets.push(target)
+        return target
+      }),
+      fromScene: vi.fn(() => {
+        const target = {
+          texture: { id: targets.length, dispose: vi.fn() },
+          dispose: vi.fn(),
+        }
+        targets.push(target)
+        return target
+      }),
+      dispose: vi.fn(),
+    }
+    return { manager, scene, targets }
+  }
+
+  it('切换环境时整体释放上一个 PMREM 渲染目标（不只释放 texture）', () => {
+    const { manager, scene, targets } = createFakeEnvironmentManager()
+
+    const first = manager.apply({ source: 'gradient', topColor: '#ffffff' })
+    expect(targets).toHaveLength(1)
+    expect(scene.environment).toBe(first)
+    expect(targets[0].dispose).not.toHaveBeenCalled()
+
+    const second = manager.apply({ source: 'gradient', topColor: '#000000' })
+    expect(targets).toHaveLength(2)
+    expect(targets[0].dispose).toHaveBeenCalledTimes(1)
+    expect(second).toBe(targets[1].texture)
+    expect(scene.environment).toBe(second)
+  })
+
+  it('相同缓存键不重新生成 PMREM；切换到 none 时释放目标并清空 scene.environment', () => {
+    const { manager, scene, targets } = createFakeEnvironmentManager()
+
+    manager.apply({ source: 'room' })
+    manager.apply({ source: 'room', intensity: 0.5 })
+    expect(targets).toHaveLength(1)
+    expect(scene.environmentIntensity).toBe(0.5)
+
+    expect(manager.apply({ source: 'none' })).toBe(null)
+    expect(targets[0].dispose).toHaveBeenCalledTimes(1)
+    expect(scene.environment).toBe(null)
+    expect(scene.environmentIntensity).toBe(0)
+  })
+
+  it('dispose 释放当前 PMREM 目标并清理生成器', () => {
+    const { manager, targets } = createFakeEnvironmentManager()
+    manager.apply({ source: 'gradient' })
+
+    manager.dispose()
+
+    expect(targets[0].dispose).toHaveBeenCalledTimes(1)
+    expect(manager.currentTexture).toBe(null)
+    expect(manager.currentTarget).toBe(null)
+    expect(manager.generator.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('没有渲染目标时退回只释放纹理（兼容替身 / 旧形态）', () => {
+    const { manager } = createFakeEnvironmentManager()
+    const texture = { dispose: vi.fn() }
+    manager.currentTexture = texture
+    manager.disposeTexture()
+
+    expect(texture.dispose).toHaveBeenCalledTimes(1)
+    expect(manager.currentTexture).toBe(null)
   })
 })

@@ -1,12 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
+  loadObj,
   extractEmbeddedLocalPath,
   extractLocalPath,
   nameOfUrl,
   normalizeReferenceUrl,
+  resolveSiblingAssetUrl,
   siblingUrl,
 } from './formatLoaders.js'
+import { LoadCancelledError, createLoadToken, createLoadingManager, loadModel } from './ModelLoader.js'
 
 describe('nameOfUrl', () => {
   it('从 URL 取文件名并解码', () => {
@@ -63,6 +66,43 @@ describe('extractLocalPath', () => {
   })
 })
 
+describe('resolveSiblingAssetUrl（Web 端 blob URL 反查同名兄弟文件）', () => {
+  it('没有 assetMap（桌面端）时等价于 siblingUrl', () => {
+    expect(resolveSiblingAssetUrl('http://asset.localhost/E%3A%5Cm%5Ccube.obj', 'mtl', null)).toBe(
+      'http://asset.localhost/E%3A%5Cm%5Ccube.mtl',
+    )
+    expect(resolveSiblingAssetUrl('/models/cube.obj', 'mtl', new Map())).toBe('/models/cube.mtl')
+  })
+
+  it('Web 端：OBJ 的 URL 是 blob UUID，仍能通过 assetMap 找到同名 .mtl 的 blob 地址', () => {
+    const objUrl = 'blob:http://localhost/1111-aaaa'
+    const mtlUrl = 'blob:http://localhost/2222-bbbb'
+    const assetMap = new Map([
+      ['tri.obj', objUrl],
+      ['tri.mtl', mtlUrl],
+    ])
+    expect(resolveSiblingAssetUrl(objUrl, 'mtl', assetMap)).toBe(mtlUrl)
+  })
+
+  it('assetMap 的键含相对目录时也能命中（按 basename 推导）', () => {
+    const objUrl = 'blob:http://localhost/aaaa'
+    const mtlUrl = 'blob:http://localhost/bbbb'
+    const assetMap = new Map([
+      ['models/cube.obj', objUrl],
+      ['models/cube.mtl', mtlUrl],
+    ])
+    expect(resolveSiblingAssetUrl(objUrl, 'mtl', assetMap)).toBe(mtlUrl)
+  })
+
+  it('assetMap 里没有同名 MTL 时返回推导出的候选地址（让加载失败照常上报/降级）', () => {
+    const objUrl = 'blob:http://localhost/1111-aaaa'
+    const assetMap = new Map([['tri.obj', objUrl]])
+    expect(resolveSiblingAssetUrl(objUrl, 'mtl', assetMap)).toBe(
+      'blob:http://localhost/1111-aaaa.mtl',
+    )
+  })
+})
+
 describe('normalizeReferenceUrl', () => {
   const assetMap = new Map([['tex.png', 'blob:http://localhost/tex']])
 
@@ -108,6 +148,60 @@ describe('normalizeReferenceUrl', () => {
         toAssetUrl,
       }),
     ).toBe('blob:http://localhost/tex')
+  })
+})
+
+describe('取消加载：OBJ 的 MTL 中止不能被当成“缺 MTL”降级', () => {
+  it('MTL 请求被中止时 loadObj 原样抛出中止错误，不继续加载 OBJ', async () => {
+    const abortError = Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })
+    const manager = createLoadingManager()
+    // 只让第一个请求（.mtl）以 AbortError 结束；若实现错误地继续请求 .obj，会拿到不同的错误
+    const originalFetch = globalThis.fetch
+    let calls = 0
+    let started
+    const fetchStarted = new Promise((resolve) => {
+      started = resolve
+    })
+    globalThis.fetch = vi.fn((request) => {
+      calls += 1
+      started()
+      return new Promise((_, reject) => {
+        request.signal.addEventListener('abort', () => reject(abortError))
+      })
+    })
+    try {
+      const pending = loadObj({ manager, url: 'http://example.invalid/model.obj' })
+      await fetchStarted
+      manager.abort()
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      expect(calls).toBe(1)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('取消后 loadModel 以 LoadCancelledError 结束（不是 LOAD_FAILED）', async () => {
+    const token = createLoadToken()
+    const abortError = Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })
+    const originalFetch = globalThis.fetch
+    let started
+    const fetchStarted = new Promise((resolve) => {
+      started = resolve
+    })
+    globalThis.fetch = vi.fn((request) => {
+      started()
+      return new Promise((_, reject) => {
+        request.signal.addEventListener('abort', () => reject(abortError))
+      })
+    })
+    try {
+      const pending = loadModel({ url: 'http://example.invalid/model.obj', formatId: 'obj', token })
+      await fetchStarted
+      token.cancel()
+      await expect(pending).rejects.toBeInstanceOf(LoadCancelledError)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 })
 

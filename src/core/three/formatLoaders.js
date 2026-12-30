@@ -16,9 +16,10 @@
 
 import { Group, Mesh } from 'three'
 
+import { isAbortLikeError } from './abort-utils.js'
 import { collectLoaderWarnings, describeFbxUnit, ensureUsableMaterials, readFbxUnitScale } from './fbxCompat.js'
 import { createDefaultMaterial } from './materialNormalizer.js'
-import { resolveAssetUrl } from './url-rewrite.js'
+import { baseNameOfUrl, resolveAssetUrl } from './url-rewrite.js'
 
 /** 从 URL 中取文件名（用于提示文案）；先解码再切分，否则 %5C 这类编码分隔符会被漏掉 */
 export function nameOfUrl(url) {
@@ -52,6 +53,35 @@ export function siblingUrl(modelUrl, extension) {
   const ext = String(extension ?? '').replace(/^\./, '')
   if (!ext) return null
   return `${base}.${ext}${suffix}`
+}
+
+/**
+ * 推导同目录同名的兄弟文件，并优先在 Web 端的 assetMap 里找到它对应的 blob URL。
+ *
+ * 为什么不能只用 siblingUrl(url)：Web 端 OBJ 的 URL 是 `blob:http://host/<uuid>`（没有原始文件名），
+ * 直接追加 `.mtl` 得到的 UUID 地址不在 assetMap 里，请求必然失败、材质静默降级为默认材质。
+ * assetMap 的键才是用户选中的原始文件名（如 `tri.mtl`），所以要反查“映射到该模型 URL 的文件名”。
+ *
+ * @param {string} url 模型 URL（桌面端 asset URL / Web 端 blob URL）
+ * @param {string} extension 兄弟文件扩展名（如 'mtl'）
+ * @param {Map<string,string>|null} [assetMap] Web 端「原始名 → blob URL」映射
+ * @returns {string|null}
+ */
+export function resolveSiblingAssetUrl(url, extension, assetMap) {
+  const candidate = siblingUrl(url, extension)
+  if (!candidate) return null
+  if (!assetMap || assetMap.size === 0) return candidate
+  if (assetMap.has(candidate)) return assetMap.get(candidate)
+
+  // blob URL 不含原始文件名：从 assetMap 里反查映射到该 URL 的原始文件名，再推导兄弟文件
+  for (const [name, mapped] of assetMap) {
+    if (mapped !== url) continue
+    for (const key of [name, baseNameOfUrl(name)]) {
+      const sibling = siblingUrl(key, extension)
+      if (sibling && assetMap.has(sibling)) return assetMap.get(sibling)
+    }
+  }
+  return candidate
 }
 
 /**
@@ -168,13 +198,14 @@ export async function loadFbx({ manager, url }) {
 }
 
 /** OBJ：先尝试同目录同名 .mtl，失败则降级为默认材质并提示 */
-export async function loadObj({ manager, url }) {
+export async function loadObj({ manager, url, assetMap = null }) {
   const [{ OBJLoader }, { MTLLoader }] = await Promise.all([
     import('three/addons/loaders/OBJLoader.js'),
     import('three/addons/loaders/MTLLoader.js'),
   ])
   const warnings = []
-  const mtlUrl = siblingUrl(url, 'mtl')
+  // Web 端：blob URL 没有原始文件名，必须经 assetMap 反查同名 .mtl 的 blob 地址
+  const mtlUrl = resolveSiblingAssetUrl(url, 'mtl', assetMap)
   let materials = null
 
   if (mtlUrl) {
@@ -182,7 +213,12 @@ export async function loadObj({ manager, url }) {
       const mtlLoader = new MTLLoader(manager)
       materials = await mtlLoader.loadAsync(mtlUrl)
       materials.preload()
-    } catch {
+    } catch (error) {
+      /*
+       * 取消加载时 manager.abort() 也会让 MTL 请求以 AbortError 结束；
+       * 不能把它当成“缺 MTL”而继续用默认材质加载 OBJ —— 必须让取消错误继续向上抛。
+       */
+      if (isAbortLikeError(error)) throw error
       materials = null
       warnings.push(`未找到或无法解析同目录的 ${nameOfUrl(mtlUrl)}，已改用默认材质（贴图与材质不会显示）`)
     }

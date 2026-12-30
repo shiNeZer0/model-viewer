@@ -205,6 +205,12 @@ export class EnvironmentManager {
     this.scene = scene
     this.generator = new PMREMGenerator(renderer)
     this.currentTexture = null
+    /**
+     * PMREM 生成的渲染目标（`generator.fromXxx()` 返回的 WebGLRenderTarget）。
+     * 必须保留整个目标而不是只留 `.texture`：GPU 侧的 framebuffer / 多重采样缓冲挂在
+     * 目标对象上，只 dispose 纹理回收不了它们（切换环境会反复重建 PMREM，会持续泄漏）。
+     */
+    this.currentTarget = null
     this.currentKey = null
     this.roomScene = null
     /** 用户导入的等距柱状贴图：URL → 原始 texture（尚未做 PMREM） */
@@ -251,11 +257,12 @@ export class EnvironmentManager {
       this.disposeTexture()
       if (plan.kind === 'imported') {
         // 用 plan 携带的 URL，**不要**在这里重新解析（内置来源没有 customHdrUrl，会被解析成 null）
-        this.currentTexture = this.generateFromImported(plan.textureUrl)
+        this.currentTarget = this.generateFromImported(plan.textureUrl)
       } else {
-        this.currentTexture =
+        this.currentTarget =
           plan.kind === 'room' ? this.generateFromRoom() : this.generateFromGradient(environment)
       }
+      this.currentTexture = this.currentTarget?.texture ?? null
       this.currentKey = plan.cacheKey
     }
 
@@ -264,6 +271,7 @@ export class EnvironmentManager {
     return this.currentTexture
   }
 
+  /** 生成 PMREM 并返回整个渲染目标（由调用方保存并在切换环境时整体释放） */
   generateFromGradient(environment) {
     const { data, width, height } = createGradientEquirectData(environment)
     const texture = new DataTexture(data, width, height, RGBAFormat, FloatType)
@@ -273,27 +281,34 @@ export class EnvironmentManager {
     const target = this.generator.fromEquirectangular(texture)
     // 源数据只是中间产物，转换后即可释放
     texture.dispose()
-    return target.texture
+    return target
   }
 
   generateFromRoom() {
     if (!this.roomScene) this.roomScene = new RoomEnvironment()
-    const target = this.generator.fromScene(this.roomScene, ROOM_ENVIRONMENT_SIGMA)
-    return target.texture
+    return this.generator.fromScene(this.roomScene, ROOM_ENVIRONMENT_SIGMA)
   }
 
-  /** 用已登记的导入贴图生成 PMREM 环境（M6-5 的导入路径走这里） */
+  /** 用已登记的导入贴图生成 PMREM 环境（M6-5 的导入路径走这里），返回整个渲染目标 */
   generateFromImported(url) {
     const source = this.importedTextures.get(url)
     if (!source) return null
-    return this.generator.fromEquirectangular(source).texture
+    return this.generator.fromEquirectangular(source)
   }
 
+  /**
+   * 释放当前 PMREM 环境。
+   * 优先整体释放渲染目标（会一并释放其纹理与 GPU 侧的 framebuffer 等）；
+   * 目标缺失时退回到只释放纹理，兼容只暴露纹理的旧形态/替身。
+   */
   disposeTexture() {
-    if (this.currentTexture) {
-      this.currentTexture.dispose()
-      this.currentTexture = null
+    if (this.currentTarget) {
+      this.currentTarget.dispose?.()
+      this.currentTarget = null
+    } else if (this.currentTexture) {
+      this.currentTexture.dispose?.()
     }
+    this.currentTexture = null
   }
 
   dispose() {

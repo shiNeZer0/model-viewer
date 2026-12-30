@@ -75,9 +75,15 @@ pnpm preview            # 本地托管 dist/ 预览 Web 构建产物
 # 测试
 pnpm test               # 前端单测（vitest）
 cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单测
+pnpm test:e2e           # 真实 WebGL 冒烟测试（Playwright，需先安装一次浏览器，见下）
 ```
 
 > 若依赖的构建脚本被 pnpm 拦截，检查 `pnpm-workspace.yaml` 的 `allowBuilds`。
+>
+> `pnpm test:e2e` 在真实 Chromium 中打开构建后的 Web 应用（模型加载、非空渲染、截图后像素比恢复、
+> 后处理通道按需创建、选中描边），补足纯逻辑单测摸不到的 WebGL 集成路径。浏览器装在项目内
+> `.cache/ms-playwright`（已 gitignore），首次执行一次
+> `pnpm exec playwright install chromium` 即可；无 GPU 环境自动使用 SwiftShader 软件渲染。
 
 ## 已实现
 
@@ -322,7 +328,7 @@ scripts/register-thumbnail.ps1  注册/注销/查看资源管理器缩略图扩�
 ## 已知限制
 
 - **Web 预览**：浏览器无法访问本地路径，因此不能按路径重新打开、没有目录授权与文件关联；多文件格式（glTF + `.bin` + 贴图、OBJ + `.mtl`）必须**一次全选**，否则外部资源会缺失。导入的 HDR/EXR 也只能当次会话有效（浏览器只给 blob，刷新即失效）。
-- **Linux 未经实机回归**（配置已就绪，见「环境要求 → Linux」）：本项目全部验收都在 Windows 上完成。Linux 首次运行有四处需实测：① asset 协议读本地模型——Linux 上 `convertFileSrc` 产出的是 `asset://localhost/...`（Windows 是 `http://asset.localhost/...`），WebKitGTK 对自定义协议 + fetch 的组合行为与 Windows 不同；② WebGL2 可用性（three r185 需要 WebGL2，WebKitGTK 过旧或驱动异常会起不来；NVIDIA 上可试 `WEBKIT_DISABLE_DMABUF_RENDERER=1`）；③ 单实例在纯 Wayland 下能否唤起已有窗口（依赖会话 D-Bus）；④ 后处理与 HDR 的帧率无基准数据。
+- **Linux 未经实机回归**（配置已就绪，见「环境要求 → Linux」）：本项目全部验收都在 Windows 上完成。Linux 首次运行有四处需实测：① asset 协议读本地模型——Linux 上 `convertFileSrc` 产出的是 `asset://localhost/...`（Windows 是 `http://asset.localhost/...`），WebKitGTK 对自定义协议 + fetch 的组合行为与 Windows 不同；② WebGL2 可用性（three r187 需要 WebGL2，WebKitGTK 过旧或驱动异常会起不来；NVIDIA 上可试 `WEBKIT_DISABLE_DMABUF_RENDERER=1`）；③ 单实例在纯 Wayland 下能否唤起已有窗口（依赖会话 D-Bus）；④ 后处理与 HDR 的帧率无基准数据。
 - **Linux 的 `ply` / `fbx` 无文件关联**：这两种格式在 IANA 与 freedesktop 的 MIME 库里都没有注册类型，`.desktop` 声明了也不会被系统识别，双击不会关联打开（其余五种正常）。Windows 不受影响（按扩展名注册）。
 - **FBX 的格式边界**（都来自 three 的加载器，不是本项目实现缺口，界面上会给中文说明）：FBX 6.x 及更早（`FileVersion < 7000`）**无法打开**；PBR / Stingray 材质不受支持（会回退为黏土材质）；多层贴图只保留第一层；部分贴图通道与图片格式会被跳过；Z-up 只认 `UpAxis === 2`（`UpAxisSign` 为负或 X-up 的文件需要手动切「模型轴向」）。
 - **两项已决定不做的功能**（不是 bug，见设计文档 §46.6）：

@@ -111,17 +111,26 @@ function createConfiguredPostFx(options = {}) {
 }
 
 describe('PostFx 的 pass 跳过与 MSAA 档位', () => {
-  it('饱和度 = 1 时跳过恒等 pass，非 1 时恢复', () => {
+  it('饱和度 = 1 时恒等 pass 不创建，非 1 时按需创建并生效', () => {
     const postFx = createConfiguredPostFx()
 
     postFx.setSaturation(1)
-    expect(postFx.saturationPass.enabled).toBe(false)
+    // 恒等变换：连 pass 都不分配（惰性创建）
+    expect(postFx.saturationPass).toBe(null)
     expect(postFx.describe().saturationPassSkipped).toBe(true)
 
     postFx.setSaturation(1.5)
+    expect(postFx.saturationPass).not.toBe(null)
     expect(postFx.saturationPass.enabled).toBe(true)
     expect(postFx.describe().saturationPassSkipped).toBe(false)
     expect(postFx.saturationPass.uniforms.saturation.value).toBe(1.5)
+
+    // 调回 1：pass 已创建，只禁用不重建
+    const pass = postFx.saturationPass
+    postFx.setSaturation(1)
+    expect(postFx.saturationPass).toBe(pass)
+    expect(pass.enabled).toBe(false)
+    expect(postFx.describe().saturationPassSkipped).toBe(true)
   })
 
   it('samples 默认 4；降到 0 时丢掉旧 composer（samples 只能在创建 render target 时定）', () => {
@@ -150,7 +159,11 @@ describe('PostFx 的 pass 跳过与 MSAA 档位', () => {
   })
 
   it('describe 报告生效的 pass 与色调映射 id（供性能快照回显）', () => {
-    const postFx = createConfiguredPostFx({ toneMapping: 'aces', exposure: 1.2 })
+    const postFx = createConfiguredPostFx({
+      toneMapping: 'aces',
+      exposure: 1.2,
+      channelSettings: { saturation: { saturation: 1.5 } },
+    })
 
     const info = postFx.describe()
     expect(info.toneMapping).toBe('aces')
@@ -266,10 +279,22 @@ describe('PostFx 通道架构', () => {
     const postFx = createPostFxWith([createStubChannel('ao')], {
       channelEnabled: { ao: false },
     })
-    const pass = postFx.channels.get('ao').pass
+    // 关闭的通道不创建 pass（不占离屏缓冲）
+    expect(postFx.channels.get('ao').pass).toBe(null)
 
-    expect(pass.enabled).toBe(false)
     postFx.setChannelSettings('ao', { amount: 1.5 })
+    expect(postFx.channels.get('ao').pass).toBe(null)
+
+    // 真正启用时才创建，并套用之前写入的参数
+    postFx.setChannelEnabled('ao', true)
+    const pass = postFx.channels.get('ao').pass
+    expect(pass).not.toBe(null)
+    expect(pass.enabled).toBe(true)
+    expect(pass.amount).toBe(1.5)
+
+    // 关闭只切 enabled，pass 保留以便下次复用
+    postFx.setChannelEnabled('ao', false)
+    expect(postFx.channels.get('ao').pass).toBe(pass)
     expect(pass.enabled).toBe(false)
   })
 
@@ -322,11 +347,14 @@ describe('PostFx 通道架构', () => {
     expect(postFx.channels.get('ao').pass).toBe(null)
 
     postFx.ensureComposer()
+    // 关闭的通道重建后同样不创建 pass
+    expect(postFx.channels.get('ao').pass).toBe(null)
+    postFx.setChannelEnabled('ao', true)
     const secondPass = postFx.channels.get('ao').pass
     expect(secondPass).not.toBe(firstPass)
     // 参数与开关必须跟着走，否则切换 MSAA 会静默重置用户设置
     expect(secondPass.amount).toBe(1.5)
-    expect(secondPass.enabled).toBe(false)
+    expect(secondPass.enabled).toBe(true)
   })
 
   it('dispose 会调用通道自己的释放钩子（通道可能持有额外 render target）', () => {
@@ -415,11 +443,14 @@ describe('内置通道冒烟测试', () => {
     for (const id of heavy) expect(postFx.channels.get(id).enabled).toBe(false)
     expect(postFx.channels.get('grade').enabled).toBe(true)
 
+    // 退出低性能：只恢复进入时确实启用、被压制的通道；用户本来就关着的泛光/景深保持关闭
     expect(postFx.setHeavyChannelsEnabled(true)).toBe(true)
-    for (const id of heavy) expect(postFx.channels.get(id).enabled).toBe(true)
+    expect(postFx.channels.get('gtao').enabled).toBe(true)
+    expect(postFx.channels.get('bloom').enabled).toBe(false)
+    expect(postFx.channels.get('dof').enabled).toBe(false)
   })
 
-  it('描边通道在未选中任何对象时自报恒等（跳过那一趟），选中后恢复', () => {
+  it('描边通道在未选中任何对象时不创建 pass，选中后按需创建并生效', () => {
     const context = createContext()
     const postFx = new PostFx(createRendererStub(), context.scene, context.camera, {
       channels: DEFAULT_CHANNELS,
@@ -429,11 +460,92 @@ describe('内置通道冒烟测试', () => {
 
     const outline = postFx.channels.get('outline')
     expect(outline.enabled).toBe(true)
-    expect(outline.pass.enabled).toBe(false)
+    expect(outline.pass).toBe(null)
 
-    // 引擎写入选中对象后必须重新同步，否则描边永远不出现
-    outline.pass.selectedObjects = [context.scene]
-    postFx.refreshChannel('outline')
+    // 选中对象后必须按需创建 pass，否则描边永远不出现
+    postFx.setChannelSettings('outline', { selectedObjects: [context.scene] })
+    expect(outline.pass).not.toBe(null)
     expect(outline.pass.enabled).toBe(true)
+    expect(outline.pass.selectedObjects).toEqual([context.scene])
+
+    // 取消选中：只禁用，保留已创建的 pass
+    const pass = outline.pass
+    postFx.setChannelSettings('outline', { selectedObjects: [] })
+    expect(outline.pass).toBe(pass)
+    expect(pass.enabled).toBe(false)
+  })
+})
+
+describe('PostFx 通道按需创建（显存优化）', () => {
+  const createContext = () => ({
+    renderer: null,
+    scene: new Scene(),
+    camera: new PerspectiveCamera(50, 4 / 3, 0.1, 100),
+    width: 320,
+    height: 240,
+    pixelRatio: 1,
+  })
+
+  it('首次组装只为当前生效的通道创建 pass：默认关闭的泛光/景深与未选中的描边不分配', () => {
+    const context = createContext()
+    const postFx = new PostFx(createRendererStub(), context.scene, context.camera, {
+      channels: DEFAULT_CHANNELS,
+    })
+    postFx.setSize(320, 240, 1)
+    postFx.ensureComposer()
+
+    // 默认只有 GTAO 是启用且非恒等的（调色/饱和度默认都是恒等）
+    expect(postFx.channels.get('gtao').pass).not.toBe(null)
+    expect(postFx.channels.get('bloom').pass).toBe(null)
+    expect(postFx.channels.get('dof').pass).toBe(null)
+    expect(postFx.channels.get('outline').pass).toBe(null)
+    expect(postFx.channels.get('grade').pass).toBe(null)
+    expect(postFx.channels.get('saturation').pass).toBe(null)
+  })
+
+  it('按需创建的 pass 按 order 插到 OutputPass 之前，且关闭后再启用复用同一个 pass', () => {
+    const context = createContext()
+    const postFx = new PostFx(createRendererStub(), context.scene, context.camera, {
+      channels: DEFAULT_CHANNELS,
+    })
+    postFx.setSize(320, 240, 1)
+    postFx.ensureComposer()
+
+    // 后创建的通道必须按各自 order 插入：描边(10) 在 GTAO(20) 之前，泛光(30) 在 GTAO 之后、OutputPass 之前
+    postFx.setChannelEnabled('bloom', true)
+    postFx.setChannelSettings('outline', { selectedObjects: [context.scene] })
+    const names = postFx.composer.passes.map((pass) => pass.name || pass.constructor?.name)
+    expect(names).toEqual([
+      'RenderPass',
+      'mv-postfx-outline',
+      'mv-postfx-gtao',
+      'mv-postfx-bloom',
+      'OutputPass',
+    ])
+
+    const bloomPass = postFx.channels.get('bloom').pass
+    postFx.setChannelEnabled('bloom', false)
+    expect(postFx.channels.get('bloom').pass).toBe(bloomPass)
+    expect(bloomPass.enabled).toBe(false)
+    postFx.setChannelEnabled('bloom', true)
+    expect(postFx.channels.get('bloom').pass).toBe(bloomPass)
+    expect(bloomPass.enabled).toBe(true)
+  })
+
+  it('创建失败的通道不会每次同步都重试', () => {
+    let attempts = 0
+    const postFx = createPostFxWith([
+      createStubChannel('broken', {
+        create: () => {
+          attempts += 1
+          return null
+        },
+      }),
+    ])
+
+    expect(attempts).toBe(1)
+    postFx.refreshChannel('broken')
+    postFx.setChannelSettings('broken', { amount: 1.5 })
+    expect(attempts).toBe(1)
   })
 })

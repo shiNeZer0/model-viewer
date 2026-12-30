@@ -5,6 +5,28 @@
  * 这里把错误码翻译成中文提示，避免把技术细节直接甩给用户。
  */
 
+/**
+ * 把「外部资源没读到」的技术报错翻成用户能照着做的中文说明。
+ *
+ * 多文件格式（.gltf 的 .bin/贴图、OBJ 的 .mtl/贴图）在 Web 预览下必须一次全选：
+ * 浏览器只允许读取本次选择中的文件，漏选时 GLTFLoader 会抛
+ * `Failed to load buffer "BoomBox.bin"` 这类英文信息，用户看不出该做什么。
+ * 桌面端同理：配套文件不在同目录或授权范围不足时，需要补授权/放到同目录。
+ */
+const EXTERNAL_RESOURCE_HINT = '请确认它与模型位于同一目录，并在打开时一并选中（Web 预览下需一次全选模型与配套文件）'
+
+function describeLoadFailure(detail) {
+  const buffer = /Failed to load buffer "([^"]+)"/i.exec(detail)
+  if (buffer) {
+    return `模型解析失败：缺少外部数据文件「${buffer[1]}」。${EXTERNAL_RESOURCE_HINT}`
+  }
+  const texture = /(?:Couldn't load texture|Failed to load texture)\s+"?([^\s"]+)"?/i.exec(detail)
+  if (texture) {
+    return `模型解析失败：贴图「${texture[1]}」加载失败。${EXTERNAL_RESOURCE_HINT}`
+  }
+  return `模型解析失败：${detail}`
+}
+
 const ERROR_TEMPLATES = {
   UNSUPPORTED_FORMAT: (detail) => `不支持的文件格式：${detail}`,
   FILE_NOT_FOUND: (detail) => `文件不存在：${detail}`,
@@ -19,7 +41,7 @@ const ERROR_TEMPLATES = {
   GRANT_APPLY_FAILED: (detail) => `授权失败：${detail}`,
   GRANT_FAILED: (detail) => `授权过程出错：${detail}`,
   PROBE_FAILED: (detail) => `文件探测失败：${detail}`,
-  LOAD_FAILED: (detail) => `模型解析失败：${detail}`,
+  LOAD_FAILED: (detail) => describeLoadFailure(detail),
   FORMAT_NOT_IMPLEMENTED: (detail) => `该格式的加载器尚未实现：${detail}`,
   REOPEN_UNSUPPORTED: () =>
     'Web 预览无法按路径打开文件（浏览器不允许读取未经本次授权的文件），请重新选择文件',

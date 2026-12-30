@@ -5,11 +5,14 @@
  * 每加一个效果就多一个 if 分支，很快会失控。现在每个效果是一个独立的「通道」定义
  * （见 `postfx/` 目录），管线只负责三件事：按 order 组装、按开关与恒等判定启停、按尺寸同步。
  *
- * 三条不变式（M1 起就成立，改造后依然）：
+ * 四条不变式（M1 起就成立，改造后依然）：
  * 1. **双路径**：开后处理走 EffectComposer；关闭时直渲（此时色调映射由渲染器自己应用）。
  *    两条路径都不重复做色调映射 —— three 渲染到 render target 时会跳过它，交给末端 OutputPass。
  * 2. **惰性创建**：关闭后处理时不分配任何离屏 framebuffer。
  * 3. **MSAA**：自建带 samples 的 HalfFloatRenderTarget，后处理路径不丢抗锯齿。
+ * 4. **通道按需创建**：只有真正启用且非恒等变换的通道才创建 pass 并分配离屏缓冲；
+ *    默认关闭的泛光 / 景深、未选中对象时的描边都不占显存。pass 一旦创建就缓存复用，
+ *    关闭通道只切 `pass.enabled`，不重建 render target。
  *
  * 通道接口见 `DEFAULT_CHANNELS` 里各定义的字段：`create / update / isIdentity / describe / dispose`。
  */
@@ -128,6 +131,12 @@ export class PostFx {
      * three 自带的 RenderPass / ShaderPass / OutputPass 不设 name，只能在这里补。
      */
     this.passLabels = new Map()
+    /** pass → 通道 order；用于惰性创建的 pass 插入到正确位置 */
+    this.passOrder = new Map()
+    /** 末端 OutputPass：后创建的通道 pass 必须插在它之前 */
+    this.outputPass = null
+    /** 被低性能模式压制的通道 id：退出时只恢复这些，不误开用户本来就关着的通道 */
+    this.suppressedHeavy = new Set()
     const definitions = [...(options.channels ?? DEFAULT_CHANNELS)].sort(
       (left, right) => left.order - right.order,
     )
@@ -176,6 +185,51 @@ export class PostFx {
     return this.channels.get(id)?.pass ?? null
   }
 
+  /**
+   * 按需创建并缓存某个通道的 pass。
+   *
+   * 只在 composer 已建立、通道已启用且之前创建未失败时才创建；未启用 / 未建 composer
+   * 返回 null，调用方（如描边选中）可稍后重试。创建后按通道 order 插到正确位置并套用当前参数。
+   */
+  ensureChannelPass(id) {
+    const state = this.channels.get(id)
+    if (!state) return null
+    if (state.pass) return state.pass
+    if (!this.composer || !state.enabled || state.unavailable) return null
+
+    const pass = state.definition.create(this.createContext())
+    if (!pass) {
+      // 记下失败，避免每帧重试并刷屏告警；重建 composer 时再给一次机会
+      state.unavailable = true
+      console.warn(`[PostFx] 通道 ${state.definition.id} 在当前环境不可用，已跳过`)
+      return null
+    }
+    state.pass = pass
+    // 通道自己写的 name 优先；没写就用 id 兜底，保证快照永远可读
+    this.passLabels.set(pass, pass.name || `mv-postfx-${state.definition.id}`)
+    const order = state.definition.order ?? 0
+    this.passOrder.set(pass, order)
+    this.insertChannelPass(pass, order)
+    state.definition.update?.(pass, state.settings)
+    pass.enabled = state.enabled && !this.isIdentity(state)
+    return pass
+  }
+
+  /** 把后创建的通道 pass 按 order 插到 OutputPass 之前（与一次性组装时的顺序一致） */
+  insertChannelPass(pass, order) {
+    const passes = this.composer.passes
+    let index = this.outputPass ? passes.indexOf(this.outputPass) : passes.length
+    if (index < 0) index = passes.length
+    for (let i = 0; i < passes.length; i += 1) {
+      const existingOrder = this.passOrder.get(passes[i])
+      if (existingOrder !== undefined && existingOrder > order) {
+        index = i
+        break
+      }
+    }
+    this.composer.insertPass(pass, index)
+  }
+
   /** 通道的外部状态变化后重新同步（重算 enabled；例如选中对象变了） */
   refreshChannel(id) {
     const state = this.channels.get(id)
@@ -191,11 +245,33 @@ export class PostFx {
    */
   setHeavyChannelsEnabled(enabled) {
     let changed = false
+    if (enabled) {
+      // 退出低性能：只恢复进入时被压制的通道；用户本来就关着的泛光 / 景深保持关闭
+      for (const id of [...this.suppressedHeavy]) {
+        this.suppressedHeavy.delete(id)
+        if (this.setChannelEnabled(id, true)) changed = true
+      }
+      return changed
+    }
     for (const [id, state] of this.channels) {
-      if (!state.definition.heavy) continue
-      if (this.setChannelEnabled(id, enabled)) changed = true
+      if (!state.definition.heavy || !state.enabled) continue
+      this.suppressedHeavy.add(id)
+      if (this.setChannelEnabled(id, false)) changed = true
     }
     return changed
+  }
+
+  /** 低性能模式压制某个「重」通道：记住用户意图仍是启用，只把实际渲染关掉 */
+  suppressChannel(id) {
+    const state = this.channels.get(id)
+    if (!state || !state.definition.heavy) return false
+    this.suppressedHeavy.add(id)
+    return this.setChannelEnabled(id, false)
+  }
+
+  /** 解除压制标记（用户在低性能模式下显式关闭，或已正常恢复） */
+  unsuppressChannel(id) {
+    this.suppressedHeavy.delete(id)
   }
 
   /** 会被低性能模式自动关闭的通道 id（UI 据此给出提示） */
@@ -231,7 +307,12 @@ export class PostFx {
    * 饱和度 = 1、泛光强度 = 0 之类都靠它收敛在同一个地方。
    */
   syncChannel(state) {
-    if (!state.pass) return
+    if (!this.composer) return
+    if (!state.pass) {
+      // 惰性创建：启用且非恒等的通道才分配离屏缓冲；其余只记录意图，等真正启用时再建
+      if (state.enabled && !this.isIdentity(state)) this.ensureChannelPass(state.definition.id)
+      return
+    }
     state.definition.update?.(state.pass, state.settings)
     state.pass.enabled = state.enabled && !this.isIdentity(state)
   }
@@ -281,29 +362,23 @@ export class PostFx {
     composer.addPass(renderPass)
 
     /*
-     * 通道一次性全部建好，之后靠 pass.enabled 启停 ——
-     * 于是"开关某个效果"不需要重建 render target（那才是每帧级别的大开销）。
+     * OutputPass 负责色调映射与 sRGB 输出，必须放在最后。
+     * 先放好末端 pass，后创建的通道才有稳定的插入位置。
      */
-    for (const state of this.channels.values()) {
-      const pass = state.definition.create(this.createContext())
-      if (!pass) {
-        console.warn(`[PostFx] 通道 ${state.definition.id} 在当前环境不可用，已跳过`)
-        continue
-      }
-      state.pass = pass
-      // 通道自己写的 name 优先；没写就用 id 兜底，保证快照永远可读
-      this.passLabels.set(pass, pass.name || `mv-postfx-${state.definition.id}`)
-      composer.addPass(pass)
-      this.syncChannel(state)
-    }
-
-    // OutputPass 负责色调映射与 sRGB 输出，必须放在最后
     const outputPass = new OutputPass()
     this.passLabels.set(outputPass, 'OutputPass')
     composer.addPass(outputPass)
+    this.outputPass = outputPass
 
     this.composer = composer
     if (this.size) this.applySize()
+
+    /*
+     * 只为当前真正生效（启用且非恒等）的通道创建 pass ——
+     * 关闭的泛光 / 景深、未选中对象时的描边不分配离屏缓冲；之后启用时由 syncChannel 按需创建。
+     * pass 创建后缓存复用，开关只切 pass.enabled，不重建 render target。
+     */
+    for (const state of this.channels.values()) this.syncChannel(state)
     return composer
   }
 
@@ -404,13 +479,16 @@ export class PostFx {
   dispose() {
     // 通道自建的资源（额外的 render target、材质）由通道自己释放
     for (const state of this.channels.values()) {
-      if (!state.pass) continue
-      state.definition.dispose?.(state.pass)
+      if (state.pass) state.definition.dispose?.(state.pass)
       state.pass = null
+      state.unavailable = false
     }
     if (this.composer) {
       this.composer.dispose()
       this.composer = null
     }
+    this.outputPass = null
+    this.passLabels.clear()
+    this.passOrder.clear()
   }
 }

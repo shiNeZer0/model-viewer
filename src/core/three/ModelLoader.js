@@ -4,14 +4,17 @@
  * 设计要点：
  * 1. 每个格式的 loader 都按需 `import()`，首屏不为未使用的 loader 付出体积代价；
  * 2. 统一走一个 LoadingManager，把「主文件字节进度」与「外部资源进度」都上报给 UI；
- * 3. three 的 loader 不支持中断，因此用「取消令牌」在加载完成后丢弃过期结果
- *    （UI 文案是“取消加载”，不承诺真的中断网络请求）。
+ * 3. 取消分两层：取消令牌绑定本次加载的 LoadingManager，调用 `token.cancel()` 会经
+ *    `manager.abort()` 中止在途的文件请求（r185 起 FileLoader / ImageBitmapLoader 支持
+ *    AbortSignal）；若取消发生在解析阶段或运行环境不支持 `AbortSignal.any()`，仍由令牌在
+ *    加载完成后丢弃结果并释放已解析出的资源。
  */
 
 import { Group, LoadingManager, Mesh } from 'three'
 
 import { resolveFormatById } from '../../constants/formats.js'
 import { rawErrorMessage } from '../../utils/error-messages.js'
+import { isAbortLikeError } from './abort-utils.js'
 import { disposeObject3D } from './disposal.js'
 import { describeFbxError } from './fbxCompat.js'
 import { EXTRA_FORMAT_LOADERS, normalizeReferenceUrl } from './formatLoaders.js'
@@ -38,14 +41,34 @@ export class LoadCancelledError extends Error {
   }
 }
 
-/** 生成取消令牌；同一时刻只允许一个加载在途，新的加载会取消旧的 */
+/**
+ * 生成取消令牌；同一时刻只允许一个加载在途，新的加载会取消旧的。
+ *
+ * `cancel()` 先置 `cancelled` 再中止当前绑定的 LoadingManager（如果有）：
+ * 进行中的 fetch 会立刻以 AbortError 结束，不必等文件下载完。
+ * `bindManager()` 由 `loadModel` 在真正开始加载时调用，把本次的 manager 挂到令牌上。
+ */
 export function createLoadToken() {
-  return {
+  const token = {
     cancelled: false,
+    manager: null,
     cancel() {
-      this.cancelled = true
+      token.cancelled = true
+      try {
+        token.manager?.abort?.()
+      } catch (error) {
+        // 中止失败（例如运行环境不支持 AbortSignal.any）不能影响“丢弃结果”这条兜底路径
+        console.warn('[ModelLoader] 中止加载请求失败，将改为丢弃已完成的加载结果', error)
+      }
+    },
+    bindManager(manager) {
+      token.manager = manager ?? null
+      // 绑定前就已经取消（例如用户在加载器动态 import 期间点了取消）：立即中止
+      if (token.cancelled) token.cancel()
+      return token
     },
   }
+  return token
 }
 
 /**
@@ -208,6 +231,7 @@ export async function loadModel({
   }
 
   const manager = createLoadingManager({ onProgress, onResourceError, assetMap, toAssetUrl })
+  token?.bindManager?.(manager)
   const onFileProgress = (event) => {
     if (event?.total > 0) {
       onProgress?.({ url, loaded: event.loaded, total: event.total, source: 'file' })
@@ -220,17 +244,23 @@ export async function loadModel({
       result = await loadStl({ manager, url, onFileProgress })
     } else if (EXTRA_FORMAT_LOADERS[format.id]) {
       // M5：FBX / OBJ(+MTL) / PLY / 3MF（这三个 loader 自带格式特有的兜底与提示）
-      result = await EXTRA_FORMAT_LOADERS[format.id]({ manager, url, renderer })
+      // assetMap 一并传入：OBJ 需要靠它把同目录 .mtl 的原始文件名解析成 Web 端 blob URL
+      result = await EXTRA_FORMAT_LOADERS[format.id]({ manager, url, renderer, assetMap })
     } else {
       result = await loadGltf({ manager, renderer, url, onFileProgress })
     }
   } catch (error) {
+    // 用户取消导致的中止不是加载失败：统一翻译成 LoadCancelledError，界面显示「已取消加载」
+    if (token?.cancelled || isAbortLikeError(error)) {
+      throw new LoadCancelledError()
+    }
     // FBX 的失败原因常常很"技术"（版本门槛、损坏、非 FBX 内容），这里换成可操作的说明；
     // 其它格式保持原始信息，避免编造原因
     const detail = format.id === 'fbx' ? describeFbxError(error) : rawErrorMessage(error)
     throw new Error(`LOAD_FAILED: ${detail}`)
   }
 
+  // 取消可能发生在结果解析完成之后：释放已解析出的资源，不交给引擎
   if (token?.cancelled) {
     disposeObject3D(result.root)
     throw new LoadCancelledError()

@@ -1,6 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { createLoadingManager, disposeGltfDecoders, getGltfDecoders } from './ModelLoader.js'
+import {
+  LoadCancelledError,
+  createLoadToken,
+  createLoadingManager,
+  disposeGltfDecoders,
+  getGltfDecoders,
+  loadModel,
+} from './ModelLoader.js'
 
 /**
  * M6-3：MTL 绝对路径重写的**接线**测试。
@@ -114,5 +121,85 @@ describe('共享解码器缓存', () => {
     // 已探测过就不再重复：连续打开模型不该反复触发 GPU 能力探测
     await getGltfDecoders(renderer)
     expect(detectCalls).toBe(1)
+  })
+})
+
+describe('取消加载：真正中止在途请求', () => {
+  it('cancel() 会中止绑定到令牌的 LoadingManager，并置 cancelled', () => {
+    const token = createLoadToken()
+    const manager = { abort: vi.fn() }
+    token.bindManager(manager)
+
+    expect(token.cancelled).toBe(false)
+    token.cancel()
+
+    expect(token.cancelled).toBe(true)
+    expect(manager.abort).toHaveBeenCalledTimes(1)
+  })
+
+  it('绑定前已取消：bindManager 时立即中止（覆盖加载器动态 import 期间的取消）', () => {
+    const token = createLoadToken()
+    token.cancel()
+    const manager = { abort: vi.fn() }
+    token.bindManager(manager)
+
+    expect(manager.abort).toHaveBeenCalledTimes(1)
+  })
+
+  it('manager.abort 抛错时不影响 cancelled 标记（仍会走丢弃结果的兜底）', () => {
+    const token = createLoadToken()
+    token.bindManager({
+      abort: () => {
+        throw new Error('AbortSignal.any is not a function')
+      },
+    })
+    expect(() => token.cancel()).not.toThrow()
+    expect(token.cancelled).toBe(true)
+  })
+
+  it('loadModel 把 LoadingManager 绑到令牌上；取消会中止在途 fetch，而不是等它完成后再丢弃', async () => {
+    const token = createLoadToken()
+    let fetchSignal = null
+    let fetchStarted
+    const started = new Promise((resolve) => {
+      fetchStarted = resolve
+    })
+    const originalFetch = globalThis.fetch
+    // 模拟一个永不返回的请求：只有 signal 真正被中止时才会以 AbortError 结束
+    globalThis.fetch = vi.fn((request) => {
+      fetchSignal = request.signal
+      fetchStarted()
+      return new Promise((_, reject) => {
+        request.signal.addEventListener('abort', () => {
+          reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }))
+        })
+      })
+    })
+    try {
+      const pending = loadModel({ url: 'http://example.invalid/model.stl', formatId: 'stl', token })
+      await started
+      expect(fetchSignal.aborted).toBe(false)
+
+      token.cancel()
+
+      expect(fetchSignal.aborted).toBe(true)
+      await expect(pending).rejects.toBeInstanceOf(LoadCancelledError)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('取消导致的 AbortError 被翻译成 LoadCancelledError（不是 LOAD_FAILED）', async () => {
+    const token = createLoadToken()
+    const abortError = Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(() => Promise.reject(abortError))
+    try {
+      await expect(
+        loadModel({ url: 'http://example.invalid/model.stl', formatId: 'stl', token }),
+      ).rejects.toBeInstanceOf(LoadCancelledError)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 })

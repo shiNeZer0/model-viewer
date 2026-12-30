@@ -49,4 +49,30 @@ describe('describeError', () => {
     expect(describeError('随便一句报错')).toBe('随便一句报错')
     expect(describeError('')).toBe('未知错误')
   })
+
+  it('外部 .bin 缺失时给出可操作的中文引导（含文件名与“一并选中”提示）', () => {
+    const message = describeError(
+      'LOAD_FAILED: THREE.GLTFLoader: Failed to load buffer "BoomBox.bin".',
+    )
+    expect(message).toContain('模型解析失败')
+    expect(message).toContain('BoomBox.bin')
+    expect(message).toContain('一并选中')
+    // 不应把英文原始报错原样甩给用户
+    expect(message).not.toContain('THREE.GLTFLoader')
+  })
+
+  it('外部贴图缺失时同样给出中文引导', () => {
+    const message = describeError(
+      "LOAD_FAILED: THREE.GLTFLoader: Couldn't load texture BoomBox_baseColor.png",
+    )
+    expect(message).toContain('贴图')
+    expect(message).toContain('BoomBox_baseColor.png')
+    expect(message).toContain('一并选中')
+  })
+
+  it('其它解析错误保持原有“模型解析失败：详情”格式', () => {
+    expect(describeError('LOAD_FAILED: THREE.GLTFLoader: Unknown extension "X".')).toBe(
+      '模型解析失败：THREE.GLTFLoader: Unknown extension "X".',
+    )
+  })
 })

@@ -52,7 +52,7 @@ export const outlineChannel = {
   create({ scene, camera, width, height }) {
     const pass = new OutlinePass(new Vector2(width, height), scene, camera)
     pass.name = 'mv-postfx-outline'
-    // 选中对象由引擎在选中变化时写入（见 ViewerEngine.setSelectedNode）
+    // 选中对象由引擎写入通道 settings（见 ViewerEngine.setSelectedNode），update 时同步给 pass
     pass.selectedObjects = []
     return pass
   },
@@ -64,15 +64,17 @@ export const outlineChannel = {
     pass.pulsePeriod = settings.pulsePeriod
     pass.visibleEdgeColor.set(settings.visibleColor)
     pass.hiddenEdgeColor.set(settings.hiddenColor)
+    // 外部状态随 settings 一起同步：pass 可能是首次选中时才按需创建的
+    pass.selectedObjects = settings.selectedObjects ?? []
   },
 
-  /** 没有选中任何对象时不必跑（该 pass 每帧渲染两遍） */
-  isIdentity(settings, pass) {
-    return !pass || (pass.selectedObjects?.length ?? 0) === 0
+  /** 没有选中任何对象时不必跑（该 pass 每帧渲染两遍，且选中前根本不会创建） */
+  isIdentity(settings) {
+    return !(settings.selectedObjects?.length > 0)
   },
 
-  describe(pass) {
-    return { selected: pass?.selectedObjects?.length ?? 0 }
+  describe(pass, settings) {
+    return { selected: settings?.selectedObjects?.length ?? 0 }
   },
 
   dispose(pass) {

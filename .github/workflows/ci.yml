@@ -1,0 +1,64 @@
+# 持续集成：前端单测 + 真实 WebGL 冒烟 + Rust 单测。
+#
+# 说明：
+# - 本仓库此前没有任何 CI，改动只能靠本地人工验证；这份工作流把可自动化的门禁固定下来。
+# - 前端 job 在 ubuntu 上跑：vitest（纯 Node）与 Playwright 真实 WebGL（SwiftShader 软件渲染）。
+# - Rust job 在 windows-latest 上跑：与项目主目标平台一致；只跑主 crate 的 lib 单测
+#   （缩略图 Shell 扩展的探针测试需要先注册 COM DLL，不适合放进 CI）。
+# - 不打包安装包：`pnpm tauri build` 需要 Windows 打包链与缩略图 DLL，耗时且属发布动作。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: 前端单测 + WebGL 冒烟
+    runs-on: ubuntu-latest
+    env:
+      # 与 playwright.config.js 的默认值一致：浏览器装在项目内缓存目录
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.cache/ms-playwright
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.8.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 前端单测（vitest）
+        run: pnpm test
+
+      - name: 安装 Playwright Chromium（含系统依赖）
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: 真实 WebGL 冒烟（构建 Web 产物 + Playwright）
+        run: pnpm test:e2e
+
+  rust:
+    name: Rust 单测（Windows）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Rust 主 crate 单元测试
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
