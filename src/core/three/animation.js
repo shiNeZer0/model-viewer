@@ -96,6 +96,18 @@ export class AnimationController {
     this.loopMode = DEFAULT_LOOP_MODE
     this.playing = false
     this.finished = false
+    /**
+     * 姿势修订号：只要**节点的世界姿态可能已改变**就 +1。
+     *
+     * 消费方是骨架叠加层（BoneOverlay 的顶点是一次性按世界坐标写进缓冲的）。
+     * 它必须能区分"这一帧姿势真的变了"与"只是又渲染了一帧"：否则要么每帧白算
+     * O(骨骼数) 的顶点，要么（早期实现）只在播放时重算 —— 于是拖动时间轴或点停止后，
+     * 模型姿势已经改了、骨架却停在旧姿势。
+     *
+     * 注意改姿势的路径**不止播放**：`selectClip` / `stop` / `seekNormalized` 都在
+     * 动作 `paused` 的前提下靠 `mixer.update(0)` 立即改写姿态，三处同样要 +1。
+     */
+    this.poseRevision = 0
   }
 
   get hasClips() {
@@ -167,6 +179,7 @@ export class AnimationController {
     this.finished = false
     // 立即把第 0 帧姿势应用到模型上（否则模型停在上一段片段的姿势）
     this.mixer.update(0)
+    this.poseRevision += 1
     return action
   }
 
@@ -224,6 +237,8 @@ export class AnimationController {
     this.playing = false
     this.finished = false
     this.mixer.update(0)
+    // 停止同样是"改写姿势"：time 归零后立刻重放了第 0 帧
+    this.poseRevision += 1
     return true
   }
 
@@ -250,6 +265,8 @@ export class AnimationController {
     this.playing = false
     if (action.time < this.duration) this.finished = false
     this.mixer.update(0)
+    // 拖动时间轴是"在暂停状态下改写姿势"，骨架必须知道该重算了
+    this.poseRevision += 1
     return true
   }
 
@@ -260,6 +277,8 @@ export class AnimationController {
   update(delta = 0) {
     if (this.hasClips) {
       this.mixer.update(Number.isFinite(delta) ? delta : 0)
+      // 只有时间真的被推进（播放中）才算姿势变了；暂停时引擎传 0，不许空转 +1
+      if (delta > 0) this.poseRevision += 1
       const action = this.currentAction
       if (this.playing && action && this.loopMode === 'once') {
         // 播放一次：three 在末尾会因 clampWhenFinished 把 action 置为 paused

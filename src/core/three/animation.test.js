@@ -34,6 +34,15 @@ function buildController() {
   return { root, clip, controller: new AnimationController(root, [clip]) }
 }
 
+/** 第二段：x 在 1 秒内 0 → 5；供"切换片段"与"姿势修订号"两组用例共用 */
+function buildTwoClips() {
+  const { root, clip } = buildAnimatedModel()
+  const second = new AnimationClip('第二段', 1, [
+    new VectorKeyframeTrack('.position', [0, 1], [0, 0, 0, 5, 5, 5]),
+  ])
+  return { root, clip, second, controller: new AnimationController(root, [clip, second]) }
+}
+
 describe('纯函数', () => {
   it('normalizeSpeed 夹取区间并处理非法值', () => {
     expect(normalizeSpeed(2)).toBe(2)
@@ -300,15 +309,6 @@ describe('AnimationController', () => {
 })
 
 describe('播放中切换片段（回归用例）', () => {
-  /** 第二段：x 在 1 秒内 0 → 5 */
-  function buildTwoClips() {
-    const { root, clip } = buildAnimatedModel()
-    const second = new AnimationClip('第二段', 1, [
-      new VectorKeyframeTrack('.position', [0, 1], [0, 0, 0, 5, 5, 5]),
-    ])
-    return { root, clip, second, controller: new AnimationController(root, [clip, second]) }
-  }
-
   it('切换片段后仍能再次播放（用户报障场景）', () => {
     const { controller } = buildTwoClips()
 
@@ -359,5 +359,83 @@ describe('播放中切换片段（回归用例）', () => {
     expect(controller.getState().playing).toBe(true)
     expect(controller.getState().time).toBeCloseTo(0.5, 4)
     expect(controller.getState().clipName).toBe('位移测试')
+  })
+})
+
+/**
+ * 姿势修订号回归测试（用户报障：拖时间轴 / 点停止后骨骼不刷新）。
+ *
+ * 现象是"模型姿势变了、骨架仍停在旧姿态"。根因是引擎侧用 `animation.playing`
+ * 判断"要不要重算骨架"，而拖动时间轴、点停止、切换片段这三条路径都在**动作已暂停**
+ * 的前提下靠 `mixer.update(0)` 立即改写姿态 —— playing 为 false，骨架因此不重算。
+ *
+ * 这里锁住契约：**只要姿势被改写，poseRevision 就必须递增**；暂停空转（delta=0）
+ * 则不许递增，否则骨架会退回"逐帧白写缓冲"的老问题。
+ */
+describe('姿势修订号（骨架刷新的判据）', () => {
+  it('拖动时间轴会递增姿势修订号（此时 playing 为 false）', () => {
+    const { controller } = buildController()
+    controller.selectClip(0)
+    controller.play()
+    controller.update(0.2)
+
+    const before = controller.poseRevision
+    controller.seekNormalized(0.75)
+    expect(controller.getState().playing).toBe(false)
+    expect(controller.poseRevision).toBeGreaterThan(before)
+  })
+
+  it('停止会递增姿势修订号（回到第 0 帧同样改写姿态）', () => {
+    const { controller } = buildController()
+    controller.selectClip(0)
+    controller.play()
+    controller.update(0.6)
+
+    const before = controller.poseRevision
+    controller.stop()
+    expect(controller.getState().playing).toBe(false)
+    expect(controller.poseRevision).toBeGreaterThan(before)
+  })
+
+  it('切换片段会递增姿势修订号（立即重放新片段第 0 帧）', () => {
+    const { controller } = buildTwoClips()
+    controller.selectClip(0)
+    const before = controller.poseRevision
+    controller.selectClip(1)
+    expect(controller.poseRevision).toBeGreaterThan(before)
+  })
+
+  it('播放推进会递增姿势修订号', () => {
+    const { controller } = buildController()
+    controller.selectClip(0)
+    controller.play()
+    const before = controller.poseRevision
+    controller.update(0.1)
+    expect(controller.poseRevision).toBeGreaterThan(before)
+  })
+
+  it('暂停空转（delta=0）不递增：避免骨架逐帧白写顶点缓冲', () => {
+    const { controller } = buildController()
+    controller.selectClip(0)
+    controller.play()
+    controller.update(0.2)
+    controller.pause()
+
+    const before = controller.poseRevision
+    // 引擎在非播放态喂的是 0，连续多帧都应该视为"姿势没变"
+    controller.update(0)
+    controller.update(0)
+    controller.update(0)
+    expect(controller.poseRevision).toBe(before)
+  })
+
+  it('拖动到同一位置仍算一次刷新（滑杆 @input 会重复触发同一归一化值）', () => {
+    const { controller } = buildController()
+    controller.selectClip(0)
+    controller.seekNormalized(0.5)
+    const before = controller.poseRevision
+    controller.seekNormalized(0.5)
+    // 值相同也要放行：宁可多算一次，也不能漏掉刷新
+    expect(controller.poseRevision).toBeGreaterThan(before)
   })
 })

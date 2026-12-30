@@ -117,6 +117,11 @@ export class ViewerEngine {
     this.modelBones = { boneCount: 0, hasBones: false, hasGeometry: false, boneOnly: false, empty: false }
     /** 动画控制器（M4）：只有带动画的模型才创建 */
     this.animation = null
+    /**
+     * 骨架已经同步到的姿势版本号（见 syncBonesToPose）。
+     * 初值 -1 而不是 0：控制器新建时 poseRevision 为 0，首次同步必须被判为"有变化"。
+     */
+    this.lastBonePoseRevision = -1
     /** 上一帧时间戳（用于把帧间隔喂给动画，并夹取上限防空闲唤醒后跳帧） */
     this.lastFrameTime = 0
     this.lastDisposal = null
@@ -445,17 +450,7 @@ export class ViewerEngine {
   updateAnimation(delta = 0) {
     if (!this.animation) return null
     const state = this.animation.update(this.animation.playing ? delta : 0)
-
-    // 骨骼动画会改变模型形状 → 阴影必须跟着更新（只有播放期间有这份开销）
-    if (this.animation.playing) {
-      this.markShadowDirty()
-      /*
-       * 骨架顶点是按世界坐标写死的，动画推进后必须跟着重算 ——
-       * 否则骨架停在绑定姿势，与动起来的模型完全对不上。
-       * 只在播放期间重算：暂停时骨骼不会变，没必要逐帧写缓冲。
-       */
-      this.bones?.update()
-    }
+    this.syncBonesToPose()
 
     const now = performance.now()
     const discreteChanged =
@@ -472,8 +467,42 @@ export class ViewerEngine {
     return state
   }
 
+  /**
+   * 把骨架叠加层同步到当前姿势。
+   *
+   * 骨架顶点是按**世界坐标**一次性写进缓冲的，所以只要节点姿态变了就得重算，
+   * 否则骨架停在旧姿态、与动起来的模型完全对不上。
+   *
+   * 判据不能用 `animation.playing`：拖动时间轴、点停止、切换片段都是在**暂停状态**下
+   * 靠 `mixer.update(0)` 立即改写姿态，那时 playing 已是 false —— 早期实现正是只判
+   * playing，于是出现用户报障的两个现象：拖时间轴后骨骼不刷新、点停止后骨骼不刷新。
+   *
+   * 这里用 `animation.poseRevision`（单调递增的版本号）记录"已同步到哪一版姿势"，
+   * 只在版本变化时重算：既覆盖了全部改写姿势的路径，又不会在暂停空转时逐帧白写
+   * O(骨骼数) 的顶点缓冲。
+   *
+   * @param {boolean} [force] 忽略版本号强制重算（摆放/可见性变化时用）
+   * @returns {boolean} 本次是否真的重算了骨骼
+   */
+  syncBonesToPose(force = false) {
+    const revision = this.animation?.poseRevision ?? 0
+    if (!force && revision === this.lastBonePoseRevision) return false
+    this.lastBonePoseRevision = revision
+    // 骨骼姿态变了 = 模型形状变了 → 阴影贴图必须跟着重渲
+    this.markShadowDirty()
+    this.bones?.update()
+    return true
+  }
+
   /** 用户操作后立即回写一次（不等节流） */
   emitAnimationState() {
+    /*
+     * 骨架必须在这里就对齐，不能等下一帧：
+     * 拖动时间轴 / 点停止 / 切片段都走这条路径，它们已经在 pause 状态下改完了姿势，
+     * 若拖到 idle 停帧之后（活动窗口外）才靠 onFrame 同步，骨架就要等下一次渲染才变。
+     * syncBonesToPose 自带版本号短路，重复调用不会重复写缓冲。
+     */
+    this.syncBonesToPose()
     const state = this.getAnimationState()
     this.lastAnimationTickAt = performance.now()
     this.animationState = state
@@ -1114,6 +1143,12 @@ export class ViewerEngine {
       const clipList = (Array.isArray(animations) ? animations : []).filter(Boolean)
       if (clipList.length) {
         this.animation = new AnimationController(this.currentRoot, clipList)
+        /*
+         * 新控制器的 poseRevision 从 0 重新计数，而 lastBonePoseRevision 还停在
+         * 上一个模型的高位数值 —— 不复位的话首次同步会被误判为"姿势没变"，
+         * 新模型的骨架就画不出来（或停在旧位置）。
+         */
+        this.lastBonePoseRevision = -1
         this.animation.selectClip(0)
         if (this.animationPrefs?.speed !== undefined) {
           this.animation.setSpeed(this.animationPrefs.speed)
@@ -1130,7 +1165,7 @@ export class ViewerEngine {
           ground: this.display.alignToGround,
         }) ?? measureModelBox(this.currentRoot)
       // 摆放会平移整个模型根：骨架顶点必须在测量之后立刻重算一次
-      this.bones?.update()
+      this.syncBonesToPose(true)
       this.stage.fitToBox(this.lastBox)
       this.refreshBoundsOverlay()
       // 阴影相机与"世界尺度相关"的通道（AO 半径、景深对焦）都要跟着模型尺寸走
@@ -1254,7 +1289,7 @@ export class ViewerEngine {
     this.syncSceneScale(box)
     this.markShadowDirty()
     // 摆放会整体平移模型根，骨骼的世界坐标随之改变，骨架必须重算顶点
-    this.bones?.update()
+    this.syncBonesToPose(true)
     this.fitToObject(this.currentRoot, { presetId: this.lastPresetId, box })
     return box
   }
@@ -1272,8 +1307,11 @@ export class ViewerEngine {
     if (changed) {
       // 有节点被隐藏或显示，阴影内容随之变化
       this.markShadowDirty()
-      // 骨骼被隐藏/显示时骨架也要跟着变（BoneOverlay 只画可见骨骼）
-      this.bones?.update()
+      /*
+       * 骨骼被隐藏/显示时骨架也要跟着变（BoneOverlay 只画可见骨骼）。
+       * 可见性变化不经过动画姿势版本号，所以这里必须强制重算。
+       */
+      this.syncBonesToPose(true)
       this.noteActivity()
     }
     return changed

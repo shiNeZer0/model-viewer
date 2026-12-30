@@ -34,6 +34,16 @@ const GROUP_IDS = new Set(CHANGELOG_GROUPS.map((group) => group.id))
  */
 export const CHANGELOG = [
   {
+    unreleased: true,
+    highlight: '修复拖动时间轴与点停止后骨架不刷新',
+    groups: {
+      fixed: [
+        '修复拖动动画时间轴时骨架不刷新：模型姿势已经跟着时间轴变化，骨架却停在旧位置上',
+        '修复点「停止」后骨架不刷新：模型已回到第 0 帧姿势，骨架仍停在停止前的位置',
+      ],
+    },
+  },
+  {
     version: '1.3.0',
     date: '2026-12-24',
     highlight: '骨架显示改为八面体骨骼，并修复连接问题',
